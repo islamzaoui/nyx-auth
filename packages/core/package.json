@@ -3,6 +3,7 @@
 	"description": "The core library for nyx-auth. Provides the essential session management functionality",
 	"version": "0.2.0",
 	"type": "module",
+	"sideEffects": false,
 	"files": [
 		"dist",
 		"CHANGELOG.md"
@@ -14,6 +15,30 @@
 			"import": {
 				"types": "./dist/index.d.ts",
 				"default": "./dist/index.js"
+			}
+		},
+		"./adapter": {
+			"import": {
+				"types": "./dist/adapter.d.ts",
+				"default": "./dist/adapter.js"
+			}
+		},
+		"./core": {
+			"import": {
+				"types": "./dist/core.d.ts",
+				"default": "./dist/core.js"
+			}
+		},
+		"./errors": {
+			"import": {
+				"types": "./dist/errors.d.ts",
+				"default": "./dist/errors.js"
+			}
+		},
+		"./time-span": {
+			"import": {
+				"types": "./dist/time-span.d.ts",
+				"default": "./dist/time-span.js"
 			}
 		},
 		"./package.json": "./package.json"
