@@ -216,7 +216,7 @@ export class SessionAPI<
 		let lastVerifiedAt = dbSession.lastVerifiedAt;
 		let fresh = false;
 		if (this.activityCheckInterval.elapsedSince(dbSession.lastVerifiedAt, now)) {
-			// The refresh is a best-effort write: whether the adapter throws,
+			// The refresh is best-effort: if the adapter throws,
 			// the session stays valid and keeps its previous lastVerifiedAt.
 			const refreshed = await this.adapter.updateSessionById(dbSession.userId, dbSession.id, { lastVerifiedAt: now }).catch(() => false);
 			if (refreshed) {
@@ -413,7 +413,7 @@ export class SessionAPI<
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds or throws, so failures are
 			// ignored and the row is retried on the next validation.
-			await this.adapter.deleteSessionById(session.userId, session.id).catch((_err) => {});
+			await this.adapter.deleteSessionById(session.userId, session.id).catch(() => {});
 			return null;
 		}
 		return session;
