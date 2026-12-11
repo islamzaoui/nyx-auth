@@ -39,3 +39,50 @@ function dropUndefinedValues(values: Record<string, unknown>): void {
 export function isSecretHash(secretHash: unknown): secretHash is Uint8Array {
 	return secretHash instanceof Uint8Array;
 }
+
+/**
+ * The parts of a drizzle table definition needed to find its unique columns.
+ * Each dialect's `getTableConfig` returns a structure that fits this shape.
+ */
+export interface UniqueColumnsInput {
+	/** The table's columns, keyed by attribute (property) name. */
+	columns: Record<string, { name: string; primary: boolean; isUnique: boolean }>;
+	indexes: { config: { unique?: boolean; where?: unknown; columns: unknown[] } }[];
+	uniqueConstraints: { columns: { name: string }[] }[];
+}
+
+/**
+ * Returns the attribute names that can be looked up by a single value: non-primary
+ * columns that have a `.unique()` constraint, or are the only column of a unique
+ * index or unique constraint. Partial unique indexes and composite unique keys do
+ * not count, since they do not make one column unique on its own.
+ */
+export function findUniqueAttributeKeys(input: UniqueColumnsInput): Set<string> {
+	const uniqueColumnNames = new Set<string>();
+
+	for (const index of input.indexes) {
+		const { unique, where, columns } = index.config;
+		const [only] = columns;
+		if (unique && where === undefined && columns.length === 1 && hasName(only)) {
+			uniqueColumnNames.add(only.name);
+		}
+	}
+	for (const constraint of input.uniqueConstraints) {
+		const [only] = constraint.columns;
+		if (constraint.columns.length === 1 && only) {
+			uniqueColumnNames.add(only.name);
+		}
+	}
+
+	const keys = new Set<string>();
+	for (const [key, column] of Object.entries(input.columns)) {
+		if (!column.primary && (column.isUnique || uniqueColumnNames.has(column.name))) {
+			keys.add(key);
+		}
+	}
+	return keys;
+}
+
+function hasName(value: unknown): value is { name: string } {
+	return typeof value === "object" && value !== null && "name" in value && typeof value.name === "string";
+}

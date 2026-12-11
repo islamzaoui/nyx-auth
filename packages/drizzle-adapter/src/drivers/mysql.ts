@@ -1,15 +1,7 @@
-import {
-	type Adapter,
-	AdapterError,
-	type Attributes,
-	type DatabaseSession,
-	type DatabaseUser,
-	type SessionUpdate,
-	type UserUpdate,
-} from "@nyx-auth/core";
-import { eq, getTableName, lte } from "drizzle-orm";
-import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
-import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUpdate } from "@nyx-auth/core";
+import { and, eq, getTableColumns, getTableName, lte } from "drizzle-orm";
+import { getTableConfig, type MySqlAsyncDatabase, type MySqlColumn, type MySqlTableWithColumns } from "drizzle-orm/mysql-core";
+import { findUniqueAttributeKeys, isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
 /** A non-null column holding `Data`, as required of the base columns. */
 type NotNullColumn<Data> = MySqlColumn<
@@ -82,14 +74,20 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	private db: MySqlAsyncDatabase<any, any>;
 	private sessionTable: MySQLSessionTable;
 	private userTable: MySQLUserTable;
+	// Attribute names of the users table that can be looked up by a unique value.
+	private uniqueUserKeys: Set<string>;
 
 	constructor(db: MySqlAsyncDatabase<any, any>, sessionTable: MySQLSessionTable, userTable: MySQLUserTable) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
+		this.uniqueUserKeys = findUniqueAttributeKeys({
+			...getTableConfig(userTable),
+			columns: getTableColumns(userTable),
+		});
 	}
 
-	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
@@ -109,11 +107,10 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 				}
 				return inserted;
 			})
-			.then((row) => mapRowToSession<S["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+			.then((row) => mapRowToSession<S["select"]>(row));
 	}
 
-	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<void> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -127,35 +124,39 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 			.update(this.sessionTable)
 			.set(values)
 			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+			.then(() => undefined);
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
+	async deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.id, sessionId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.where(and(eq(this.sessionTable.id, sessionId), eq(this.sessionTable.userId, userId)))
+			.then((result) => affectedRows(result) > 0);
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.userId, userId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+			.then((result) => affectedRows(result) > 0);
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
+	async deleteExpiredSessions(olderThan: Date): Promise<number> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
-			.then((result) => affectedRows(result))
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+			.then((result) => affectedRows(result));
 	}
 
-	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
+	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
+		return this.db
+			.select()
+			.from(this.sessionTable)
+			.where(eq(this.sessionTable.userId, userId))
+			.then((rows) => rows.map((row) => mapRowToSession<S["select"]>(row)));
+	}
+
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
 		return this.db
 			.transaction(async (tx) => {
 				await tx.insert(this.userTable).values({
@@ -168,11 +169,10 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 				}
 				return inserted;
 			})
-			.then((row) => mapRowToUser<U["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+			.then((row) => mapRowToUser<U["select"]>(row));
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -181,11 +181,22 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 			.then(([row]) => {
 				if (!row) return null;
 				return mapRowToUser<U["select"]>(row);
-			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+			});
 	}
 
-	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
+	async findUserByUniqueId(key: string, value: unknown): Promise<DatabaseUser<U["select"]> | null> {
+		if (!this.uniqueUserKeys.has(key)) {
+			throw new Error(`"${key}" is not a unique, non-primary attribute of the users table`);
+		}
+		const column = (getTableColumns(this.userTable) as Record<string, MySqlColumn | undefined>)[key];
+		if (!column) {
+			throw new Error(`"${key}" is not a column of the users table`);
+		}
+		const [row] = await this.db.select().from(this.userTable).where(eq(column, value)).limit(1);
+		return row ? mapRowToUser<U["select"]>(row) : null;
+	}
+
+	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<void> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return undefined;
 
@@ -193,21 +204,17 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 			.update(this.userTable)
 			.set(values)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
+			.then(() => undefined);
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
+	async deleteUserById(userId: string): Promise<void> {
 		return this.db
 			.delete(this.userTable)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
+			.then(() => undefined);
 	}
 
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -237,8 +244,7 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 				const dbUser = mapRowToUser<U["select"]>(userRow);
 
 				return { session: dbSession, user: dbUser };
-			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			});
 	}
 }
 

@@ -1,4 +1,5 @@
 import type { NyxOptions } from "./core";
+import { NyxError } from "./errors";
 
 /**
  * The unit of a {@link TimeSpan}.
@@ -36,7 +37,7 @@ export class TimeSpan {
 	 *
 	 * @param value - The numeric length of the time span.
 	 * @param unit - The unit of `value`.
-	 * @throws {Error} If `value` is not a finite number, or if the span
+	 * @throws {NyxError} with code `INVALID_TIME_SPAN` if `value` is not a finite number, or if the span
 	 * overflows the representable millisecond range (e.g. `Infinity`).
 	 */
 	constructor(
@@ -44,10 +45,10 @@ export class TimeSpan {
 		public readonly unit: TimeSpanUnit
 	) {
 		if (!Number.isFinite(value)) {
-			throw new Error(`TimeSpan: value must be a finite number, got ${value}`);
+			throw new NyxError("INVALID_TIME_SPAN", `TimeSpan: value must be a finite number, got ${value}`);
 		}
 		if (!Number.isFinite(this.milliseconds())) {
-			throw new Error(`TimeSpan: value ${value} ${unit} overflows the representable millisecond range`);
+			throw new NyxError("INVALID_TIME_SPAN", `TimeSpan: value ${value} ${unit} overflows the representable millisecond range`);
 		}
 	}
 

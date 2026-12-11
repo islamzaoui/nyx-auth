@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TimeSpan } from "../src";
+import { NyxError, TimeSpan } from "../src";
 
 describe("TimeSpan", () => {
 	test("converts units to milliseconds", () => {
@@ -15,6 +15,17 @@ describe("TimeSpan", () => {
 		expect(() => new TimeSpan(Number.NaN, "d")).toThrow();
 		expect(() => new TimeSpan(Number.POSITIVE_INFINITY, "d")).toThrow();
 		expect(() => new TimeSpan(Number.MAX_VALUE, "d")).toThrow();
+	});
+
+	test("throws a NyxError with code INVALID_TIME_SPAN", () => {
+		let error: unknown;
+		try {
+			new TimeSpan(Number.NaN, "d");
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toBeInstanceOf(NyxError);
+		expect((error as NyxError).code).toBe("INVALID_TIME_SPAN");
 	});
 
 	test("elapsedSince returns true once the span has elapsed", () => {

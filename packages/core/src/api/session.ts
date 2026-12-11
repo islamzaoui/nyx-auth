@@ -1,6 +1,5 @@
 import type { Adapter, Attributes, DatabaseSession } from "../adapter";
 import type { Nyx, NyxOptions } from "../core";
-import { UnexpectedError } from "../errors";
 import type { TimeSpan } from "../time-span";
 import { stripSessionReservedAttributes } from "../utils/attributes";
 import { constantTimeEqual, generateSessionId, hashSecret } from "../utils/crypto";
@@ -19,9 +18,8 @@ const DUMMY_SECRET_HASH = new Uint8Array(32);
 /**
  * The session API, accessed through `nyx.session.*` on a {@link Nyx} instance.
  *
- * Handles creating, validating, invalidating and updating sessions. Public
- * methods never throw — on failure they return an {@link UnexpectedError}
- * instead. Check with `result instanceof Error`.
+ * Handles creating, validating, invalidating and updating sessions. Methods
+ * throw when an operation fails.
  *
  * @typeParam S - Session {@link Attributes} of the adapter (`select` as stored, `insert` as accepted on creation).
  * @typeParam U - User {@link Attributes} of the adapter.
@@ -37,24 +35,29 @@ export class SessionAPI<
 	private readonly adapter: Adapter<S, U>;
 	private readonly inactivityTimeout: TimeSpan;
 	private readonly activityCheckInterval: TimeSpan;
-	private readonly now: () => Date;
 	private readonly mapSessionAttributes: (databaseSessionAttributes: S["select"]) => SessionAttrs;
 	private readonly mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs;
+
+	/**
+	 * Unmapped access to stored session records. Server-side only: the records
+	 * contain the secret hash and every stored attribute, so never return them,
+	 * or values taken from them, to a client.
+	 */
+	readonly raw: RawSessionAPI<S, U>;
 
 	constructor(
 		adapter: Adapter<S, U>,
 		inactivityTimeout: TimeSpan,
 		activityCheckInterval: TimeSpan,
-		now: () => Date,
 		mapSessionAttributes: (databaseSessionAttributes: S["select"]) => SessionAttrs,
 		mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs
 	) {
 		this.adapter = adapter;
 		this.inactivityTimeout = inactivityTimeout;
 		this.activityCheckInterval = activityCheckInterval;
-		this.now = now;
 		this.mapSessionAttributes = mapSessionAttributes;
 		this.mapUserAttributes = mapUserAttributes;
+		this.raw = new RawSessionAPI(adapter);
 	}
 
 	/**
@@ -82,11 +85,8 @@ export class SessionAPI<
 	 * ### Example
 	 *
 	 * ```ts
-	 * const result = await nyx.session.create(userId, { ipAddress: "127.0.0.1" });
-	 * if (result instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
-	 * setCookie(c, "session", result.token, {
+	 * const { token } = await nyx.session.create(userId, { ipAddress: "127.0.0.1" });
+	 * setCookie(c, "session", token, {
 	 * 	httpOnly: true,
 	 * 	secure: true,
 	 * 	sameSite: "Lax",
@@ -96,37 +96,31 @@ export class SessionAPI<
 	 *
 	 * @param userId - The id of the user the session belongs to.
 	 * @param attributes - Session attributes to store.
-	 * @returns The session token and value, or an {@link UnexpectedError} on failure.
+	 * @returns The session token and value.
+	 * @throws The adapter's error if the adapter fails to store the session.
 	 */
-	async create(userId: string, attributes: S["insert"]): Promise<{ token: string; value: Session<SessionAttrs> } | UnexpectedError> {
-		try {
-			const now = this.now();
+	async create(userId: string, attributes: S["insert"]): Promise<{ token: string; value: Session<SessionAttrs> }> {
+		const now = new Date();
 
-			const id = generateSessionId();
-			const secret = generateSessionId();
-			const secretHash = await hashSecret(secret);
+		const id = generateSessionId();
+		const secret = generateSessionId();
+		const secretHash = await hashSecret(secret);
 
-			const token = `${id}.${secret}`;
+		const token = `${id}.${secret}`;
 
-			const insertResult = await this.adapter.insertSession({
-				id,
-				userId,
-				secretHash,
-				createdAt: now,
-				lastVerifiedAt: now,
-				attributes: stripSessionReservedAttributes(attributes),
-			});
-			if (insertResult instanceof Error) {
-				return new UnexpectedError(insertResult);
-			}
+		const inserted = await this.adapter.insertSession({
+			id,
+			userId,
+			secretHash,
+			createdAt: now,
+			lastVerifiedAt: now,
+			attributes: stripSessionReservedAttributes(attributes),
+		});
 
-			return {
-				token,
-				value: this.toPublicSession(insertResult),
-			};
-		} catch (cause) {
-			return new UnexpectedError(cause);
-		}
+		return {
+			token,
+			value: this.toPublicSession(inserted),
+		};
 	}
 
 	/**
@@ -142,9 +136,6 @@ export class SessionAPI<
 	 *
 	 * ```ts
 	 * const result = await nyx.session.validateToken(token);
-	 * if (result instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
 	 * if (!result) {
 	 * 	// not authenticated
 	 * }
@@ -152,13 +143,10 @@ export class SessionAPI<
 	 * ```
 	 *
 	 * @param token - The session token, e.g. read from a cookie.
-	 * @returns The validated session and its user, `null` if invalid, or an {@link UnexpectedError} on failure.
+	 * @returns The validated session and its user, or `null` if invalid.
+	 * @throws The adapter's error if the adapter fails to look up the session.
 	 */
-	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null | UnexpectedError> {
-		return this.validateTokenInternal(token).catch((cause) => new UnexpectedError(cause));
-	}
-
-	private async validateTokenInternal(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null | UnexpectedError> {
+	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
 		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
 
 		const tokenParts = token.split(".");
@@ -166,12 +154,9 @@ export class SessionAPI<
 		const sessionSecret = tokenParts[1];
 		if (!sessionId || !sessionSecret) return null;
 
-		const now = this.now();
+		const now = new Date();
 
 		const combined = await this.adapter.findSessionWithUserById(sessionId);
-		if (combined instanceof Error) {
-			return new UnexpectedError(combined);
-		}
 		if (!combined) {
 			// Timing equalization: the real path below hashes the supplied
 			// secret and constant-time compares it against the stored hash.
@@ -205,11 +190,13 @@ export class SessionAPI<
 
 		let lastVerifiedAt = dbSession.lastVerifiedAt;
 		if (this.activityCheckInterval.elapsedSince(dbSession.lastVerifiedAt, now)) {
-			// The refresh is a best-effort write: whether the adapter returns
-			// an error or throws, the session stays valid and keeps its
-			// previous lastVerifiedAt.
-			const result = await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now }).catch((err) => new UnexpectedError(err));
-			if (!(result instanceof Error)) {
+			// The refresh is a best-effort write: whether the adapter throws,
+			// the session stays valid and keeps its previous lastVerifiedAt.
+			const refreshed = await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now }).then(
+				() => true,
+				() => false
+			);
+			if (refreshed) {
 				lastVerifiedAt = now;
 			}
 		}
@@ -224,25 +211,28 @@ export class SessionAPI<
 	}
 
 	/**
-	 * Deletes a session by its id.
+	 * Deletes a session of a user by its id.
+	 *
+	 * Only the user's own sessions can be deleted. A session that belongs to
+	 * another user is left alone and `false` is returned, the same as for a
+	 * session that does not exist.
 	 *
 	 * ### Example
 	 *
 	 * ```ts
 	 * const result = await nyx.session.validateToken(token);
-	 * if (result && !(result instanceof Error)) {
-	 * 	await nyx.session.invalidate(result.session.id);
+	 * if (result) {
+	 * 	await nyx.session.invalidate(result.user.id, result.session.id);
 	 * }
 	 * ```
 	 *
-	 * @param id - The id of the session to delete.
-	 * @returns `true` if the session was deleted, `false` if it did not exist, or an {@link UnexpectedError} on failure.
+	 * @param userId - The id of the user the session must belong to.
+	 * @param sessionId - The id of the session to delete.
+	 * @returns `true` if the session was deleted, `false` if no session of that user matched.
+	 * @throws The adapter's error if the adapter fails to delete the session.
 	 */
-	async invalidate(id: string): Promise<boolean | UnexpectedError> {
-		return this.adapter
-			.deleteSessionById(id)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidate(userId: string, sessionId: string): Promise<boolean> {
+		return this.adapter.deleteSessionById(userId, sessionId);
 	}
 
 	/**
@@ -253,14 +243,12 @@ export class SessionAPI<
 	 * deleted lazily when their token is re-presented, so call this regularly
 	 * (e.g. on a cron job) to stop stale rows from accumulating.
 	 *
-	 * @returns The number of sessions deleted, or an {@link UnexpectedError} on failure.
+	 * @returns The number of sessions deleted.
+	 * @throws The adapter's error if the adapter fails to delete the sessions.
 	 */
-	async invalidateExpiredSessions(): Promise<number | UnexpectedError> {
-		const olderThan = new Date(this.now().getTime() - this.inactivityTimeout.milliseconds());
-		return this.adapter
-			.deleteExpiredSessions(olderThan)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidateExpiredSessions(): Promise<number> {
+		const olderThan = new Date(Date.now() - this.inactivityTimeout.milliseconds());
+		return this.adapter.deleteExpiredSessions(olderThan);
 	}
 
 	/**
@@ -270,13 +258,37 @@ export class SessionAPI<
 	 * {@link UserAPI#delete} already invalidates the user's sessions.
 	 *
 	 * @param userId - The id of the user whose sessions to delete.
-	 * @returns `true` if at least one session was deleted, `false` otherwise, or an {@link UnexpectedError} on failure.
+	 * @returns `true` if at least one session was deleted, `false` otherwise.
+	 * @throws The adapter's error if the adapter fails to delete the sessions.
 	 */
-	async invalidateAll(userId: string): Promise<boolean | UnexpectedError> {
-		return this.adapter
-			.deleteSessionsByUserId(userId)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidateAll(userId: string): Promise<boolean> {
+		return this.adapter.deleteSessionsByUserId(userId);
+	}
+
+	/**
+	 * Lists the active sessions of a user.
+	 *
+	 * Sessions that have exceeded the inactivity timeout are left out, even if
+	 * they have not been deleted from the database yet. The secret hash is
+	 * never returned.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const sessions = await nyx.session.listByUserId(userId);
+	 * ```
+	 *
+	 * @param userId - The id of the user whose sessions to list.
+	 * @returns The user's active sessions.
+	 * @throws The adapter's error if the adapter fails to fetch the sessions.
+	 */
+	async listByUserId(userId: string): Promise<Session<SessionAttrs>[]> {
+		const sessions = await this.adapter.findSessionsByUserId(userId);
+
+		const now = new Date();
+		return sessions
+			.filter((session) => !this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now))
+			.map((session) => this.toPublicSession(session));
 	}
 
 	/**
@@ -289,20 +301,12 @@ export class SessionAPI<
 	 * @param sessionId - The id of the session to update.
 	 * @param attributes - The attributes to update. Reserved columns (`id`,
 	 * `userId`, `secretHash`, `createdAt`, `lastVerifiedAt`) are ignored.
-	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
+	 * @throws The adapter's error if the adapter fails to update the session.
 	 */
-	async updateAttributes(sessionId: string, attributes: Partial<S["select"]>): Promise<undefined | UnexpectedError> {
-		try {
-			const result = await this.adapter.updateSessionbyId(sessionId, {
-				attributes: stripSessionReservedAttributes(attributes),
-			});
-			if (result instanceof Error) {
-				return new UnexpectedError(result);
-			}
-			return undefined;
-		} catch (cause) {
-			return new UnexpectedError(cause);
-		}
+	async updateAttributes(sessionId: string, attributes: Partial<S["select"]>): Promise<void> {
+		await this.adapter.updateSessionbyId(sessionId, {
+			attributes: stripSessionReservedAttributes(attributes),
+		});
 	}
 
 	private async checkSessionExpiry(session: DatabaseSession<S["select"]>, now: Date): Promise<DatabaseSession<S["select"]> | null> {
@@ -310,7 +314,7 @@ export class SessionAPI<
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds or throws, so failures are
 			// ignored and the row is retried on the next validation.
-			await this.adapter.deleteSessionById(session.id).catch((_err) => {});
+			await this.adapter.deleteSessionById(session.userId, session.id).catch((_err) => {});
 			return null;
 		}
 		return session;
@@ -336,5 +340,49 @@ export class SessionAPI<
 			createdAt: session.createdAt,
 			lastVerifiedAt,
 		};
+	}
+}
+
+/**
+ * Unmapped, server-side access to stored session records, accessed through
+ * `nyx.session.raw.*`.
+ *
+ * The results contain the secret hash and every stored attribute, including
+ * the ones `mapSessionAttributes` hides. Never return them, or values taken
+ * from them, to a client. Unlike {@link SessionAPI#listByUserId} and
+ * {@link SessionAPI#validateToken}, expired sessions are returned as stored.
+ *
+ * @typeParam S - Session {@link Attributes} of the adapter.
+ * @typeParam U - User {@link Attributes} of the adapter.
+ */
+export class RawSessionAPI<S extends Attributes = Attributes, U extends Attributes = Attributes> {
+	private readonly adapter: Adapter<S, U>;
+
+	constructor(adapter: Adapter<S, U>) {
+		this.adapter = adapter;
+	}
+
+	/**
+	 * Fetches a stored session by its id, without applying `mapSessionAttributes`.
+	 *
+	 * @param id - The id of the session to fetch.
+	 * @returns The stored session (including the secret hash), or `null` if no
+	 * session with that id exists or its user is missing.
+	 * @throws The adapter's error if the adapter fails to fetch the session.
+	 */
+	async findSessionById(id: string): Promise<DatabaseSession<S["select"]> | null> {
+		const combined = await this.adapter.findSessionWithUserById(id);
+		return combined?.session ?? null;
+	}
+
+	/**
+	 * Fetches every stored session of a user, without applying `mapSessionAttributes`.
+	 *
+	 * @param userId - The id of the user whose sessions to fetch.
+	 * @returns The stored sessions (including secret hashes).
+	 * @throws The adapter's error if the adapter fails to fetch the sessions.
+	 */
+	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
+		return this.adapter.findSessionsByUserId(userId);
 	}
 }

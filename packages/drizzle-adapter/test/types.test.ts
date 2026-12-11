@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { describe, expectTypeOf, test } from "bun:test";
-import { type InferSessionAttributes, type InferUserAttributes, Nyx, type UnexpectedError } from "@nyx-auth/core";
+import { type InferSessionAttributes, type InferUserAttributes, Nyx } from "@nyx-auth/core";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { DrizzleAdapter } from "../src";
@@ -76,7 +76,7 @@ describe("type inference", () => {
 	test("create takes insert shapes", () => {
 		expectTypeOf<Parameters<typeof nyx.user.create>[0]>().toEqualTypeOf<{ email: string; nickname?: string | null; role?: string }>();
 		expectTypeOf<Parameters<typeof nyx.session.create>[1]>().toEqualTypeOf<{ ipAddress?: string | null; userAgent: string }>();
-		expectTypeOf<Awaited<ReturnType<typeof nyx.user.create>>>().toEqualTypeOf<({ id: string } & { email: string; role: string }) | UnexpectedError>();
+		expectTypeOf<Awaited<ReturnType<typeof nyx.user.create>>>().toEqualTypeOf<{ id: string } & { email: string; role: string }>();
 	});
 
 	test("updates take partial selected attributes", () => {
@@ -86,16 +86,20 @@ describe("type inference", () => {
 		expectTypeOf<Parameters<typeof nyx.session.updateAttributes>[1]>().toEqualTypeOf<Partial<{ ipAddress: string | null; userAgent: string }>>();
 	});
 
-	test("wrong shapes are rejected", async () => {
-		// @ts-expect-error `email` is required
-		void nyx.user.create({});
-		// @ts-expect-error `email` must be a string
-		void nyx.user.create({ email: 1 });
-		// @ts-expect-error unknown attribute
-		void nyx.user.create({ email: "a", unknown: true });
-		// @ts-expect-error `userAgent` is required
-		void nyx.session.create("id", { ipAddress: "1.1.1.1" });
-		// @ts-expect-error wrong type
-		void nyx.user.updateAttributes("id", { email: 1 });
+	test("wrong shapes are rejected", () => {
+		// The calls are only type-checked, they are never run.
+		const wrongShapes = () => {
+			// @ts-expect-error `email` is required
+			void nyx.user.create({});
+			// @ts-expect-error `email` must be a string
+			void nyx.user.create({ email: 1 });
+			// @ts-expect-error unknown attribute
+			void nyx.user.create({ email: "a", unknown: true });
+			// @ts-expect-error `userAgent` is required
+			void nyx.session.create("id", { ipAddress: "1.1.1.1" });
+			// @ts-expect-error wrong type
+			void nyx.user.updateAttributes("id", { email: 1 });
+		};
+		void wrongShapes;
 	});
 });

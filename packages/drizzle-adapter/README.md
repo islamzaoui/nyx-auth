@@ -106,6 +106,12 @@ in a single query and looks up the result by table name, so same-named tables
   works with both mysql2-style tuple results and PlanetScale-style object
   results.
 
+## Errors
+
+When a database operation fails, the adapter throws. The error is passed through to the core library and your code unchanged, so catch it where you call `nyx.session.*` or `nyx.user.*`.
+
+`findUserByUniqueId(key, value)` throws for a key that is not a unique, non-primary column of the users table. This includes the primary key and columns that are only part of a composite unique key.
+
 ## Table schema
 
 Your session and user tables **must** include the following base columns. Additional custom attributes are optional.

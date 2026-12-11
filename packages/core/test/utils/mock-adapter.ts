@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser, type Nyx } from "../../src";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, Nyx } from "../../src";
 
 export type Attrs = Record<string, unknown>;
 export type SessionAttrs = { ipAddress: unknown };
@@ -9,13 +9,12 @@ type MockUserAttributes = Attributes<Attrs, Attrs>;
 export type TestNyx = Nyx<MockAdapter, SessionAttrs, UserAttrs>;
 
 /**
- * Asserts that a nyx-auth result is not an error and not null, and narrows the
- * type to the success value.
+ * Asserts that a nyx-auth result is not null, and narrows the type to the
+ * success value.
  */
-export function expectResult<T>(result: T): Exclude<NonNullable<T>, Error> {
-	expect(result).not.toBeInstanceOf(Error);
+export function expectResult<T>(result: T): NonNullable<T> {
 	expect(result).not.toBeNull();
-	return result as Exclude<NonNullable<T>, Error>;
+	return result as NonNullable<T>;
 }
 
 type AdapterOperation =
@@ -24,8 +23,10 @@ type AdapterOperation =
 	| "deleteSessionById"
 	| "deleteSessionsByUserId"
 	| "deleteExpiredSessions"
+	| "findSessionsByUserId"
 	| "insertUser"
 	| "findUserById"
+	| "findUserByUniqueId"
 	| "updateUserbyId"
 	| "deleteUserById"
 	| "findSessionWithUserById";
@@ -49,27 +50,21 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		this.failures.clear();
 	}
 
-	private guard(operation: AdapterOperation): AdapterError | undefined {
+	private guard(operation: AdapterOperation): void {
 		this.calls.push(operation);
 		if (this.failures.has(operation)) {
-			return new AdapterError({ operation, cause: new Error(`mock failure for ${operation}`) });
+			throw new Error(`mock failure for ${operation}`);
 		}
-		return undefined;
 	}
 
-	async insertSession(session: DatabaseSession<Attrs>): Promise<DatabaseSession<Attrs> | AdapterError> {
-		const error = this.guard("insertSession");
-		if (error) return error;
+	async insertSession(session: DatabaseSession<Attrs>): Promise<DatabaseSession<Attrs>> {
+		this.guard("insertSession");
 		this.sessions.set(session.id, { ...session, attributes: { ...session.attributes } });
 		return session;
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<Attrs>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
-		const error = this.guard("updateSessionbyId");
-		if (error) return error;
+	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<Attrs>>, "id" | "userId">>): Promise<void> {
+		this.guard("updateSessionbyId");
 		const existing = this.sessions.get(sessionId);
 		if (existing) {
 			const { attributes: patchAttributes, ...patchBase } = session;
@@ -79,18 +74,17 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 				attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
 			});
 		}
-		return undefined;
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
-		const error = this.guard("deleteSessionById");
-		if (error) return error;
+	async deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
+		this.guard("deleteSessionById");
+		const session = this.sessions.get(sessionId);
+		if (!session || session.userId !== userId) return false;
 		return this.sessions.delete(sessionId);
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
-		const error = this.guard("deleteSessionsByUserId");
-		if (error) return error;
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
+		this.guard("deleteSessionsByUserId");
 		let deleted = false;
 		for (const [id, session] of this.sessions) {
 			if (session.userId === userId) {
@@ -101,9 +95,8 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return deleted;
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
-		const error = this.guard("deleteExpiredSessions");
-		if (error) return error;
+	async deleteExpiredSessions(olderThan: Date): Promise<number> {
+		this.guard("deleteExpiredSessions");
 		let count = 0;
 		for (const [id, session] of this.sessions) {
 			if (session.lastVerifiedAt.getTime() <= olderThan.getTime()) {
@@ -114,22 +107,33 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return count;
 	}
 
-	async insertUser(user: DatabaseUser<Attrs>): Promise<DatabaseUser<Attrs> | AdapterError> {
-		const error = this.guard("insertUser");
-		if (error) return error;
+	async findSessionsByUserId(userId: string): Promise<DatabaseSession<Attrs>[]> {
+		this.guard("findSessionsByUserId");
+		return [...this.sessions.values()].filter((session) => session.userId === userId);
+	}
+
+	async insertUser(user: DatabaseUser<Attrs>): Promise<DatabaseUser<Attrs>> {
+		this.guard("insertUser");
 		this.users.set(user.id, { ...user, attributes: { ...user.attributes } });
 		return user;
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<Attrs> | null | AdapterError> {
-		const error = this.guard("findUserById");
-		if (error) return error;
+	async findUserById(userId: string): Promise<DatabaseUser<Attrs> | null> {
+		this.guard("findUserById");
 		return this.users.get(userId) ?? null;
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<undefined | AdapterError> {
-		const error = this.guard("updateUserbyId");
-		if (error) return error;
+	async findUserByUniqueId(key: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
+		this.guard("findUserByUniqueId");
+		if (key === "id") return this.users.get(value as string) ?? null;
+		for (const user of this.users.values()) {
+			if (user.attributes[key] === value) return user;
+		}
+		return null;
+	}
+
+	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<void> {
+		this.guard("updateUserbyId");
 		const existing = this.users.get(userId);
 		if (existing) {
 			const { attributes: patchAttributes, ...patchBase } = user;
@@ -139,19 +143,15 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 				attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
 			});
 		}
-		return undefined;
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
-		const error = this.guard("deleteUserById");
-		if (error) return error;
+	async deleteUserById(userId: string): Promise<void> {
+		this.guard("deleteUserById");
 		this.users.delete(userId);
-		return undefined;
 	}
 
-	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<Attrs>; user: DatabaseUser<Attrs> } | null | AdapterError> {
-		const error = this.guard("findSessionWithUserById");
-		if (error) return error;
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<Attrs>; user: DatabaseUser<Attrs> } | null> {
+		this.guard("findSessionWithUserById");
 		const session = this.sessions.get(sessionId);
 		if (!session) return null;
 		const user = this.users.get(session.userId);

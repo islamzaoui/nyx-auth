@@ -1,15 +1,7 @@
-import {
-	type Adapter,
-	AdapterError,
-	type Attributes,
-	type DatabaseSession,
-	type DatabaseUser,
-	type SessionUpdate,
-	type UserUpdate,
-} from "@nyx-auth/core";
-import { eq, getTableName, lte } from "drizzle-orm";
-import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
-import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUpdate } from "@nyx-auth/core";
+import { and, eq, getTableColumns, getTableName, lte } from "drizzle-orm";
+import { getTableConfig, type PgAsyncDatabase, type PgColumn, type PgTableWithColumns } from "drizzle-orm/pg-core";
+import { findUniqueAttributeKeys, isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
 /** A non-null column holding `Data`, as required of the base columns. */
 type NotNullColumn<Data> = PgColumn<
@@ -83,14 +75,20 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 	private db: PgAsyncDatabase<any, any>;
 	private sessionTable: PgSessionTable;
 	private userTable: PgUserTable;
+	// Attribute names of the users table that can be looked up by a unique value.
+	private uniqueUserKeys: Set<string>;
 
 	constructor(db: PgAsyncDatabase<any, any>, sessionTable: PgSessionTable, userTable: PgUserTable) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
+		this.uniqueUserKeys = findUniqueAttributeKeys({
+			...getTableConfig(userTable),
+			columns: getTableColumns(userTable),
+		});
 	}
 
-	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
 		return this.db
 			.insert(this.sessionTable)
 			.values({
@@ -102,15 +100,13 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 				...stripSessionReservedAttributes(session.attributes),
 			})
 			.returning()
-			.then(([row]) =>
-				row
-					? mapRowToSession<S["select"]>(row)
-					: new AdapterError({ operation: "insertSession", cause: new Error("Failed to retrieve inserted session") })
-			)
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted session");
+				return mapRowToSession<S["select"]>(row);
+			});
 	}
 
-	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<void> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -124,38 +120,42 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 			.update(this.sessionTable)
 			.set(values)
 			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+			.then(() => undefined);
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
+	async deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.id, sessionId))
+			.where(and(eq(this.sessionTable.id, sessionId), eq(this.sessionTable.userId, userId)))
 			.returning({ id: this.sessionTable.id })
-			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.then((deleted) => deleted.length > 0);
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.userId, userId))
 			.returning({ id: this.sessionTable.id })
-			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+			.then((deleted) => deleted.length > 0);
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
+	async deleteExpiredSessions(olderThan: Date): Promise<number> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
 			.returning({ id: this.sessionTable.id })
-			.then((deleted) => deleted.length)
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+			.then((deleted) => deleted.length);
 	}
 
-	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
+	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
+		return this.db
+			.select()
+			.from(this.sessionTable)
+			.where(eq(this.sessionTable.userId, userId))
+			.then((rows) => rows.map((row) => mapRowToSession<S["select"]>(row)));
+	}
+
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
 		return this.db
 			.insert(this.userTable)
 			.values({
@@ -163,13 +163,13 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 				...stripUserReservedAttributes(user.attributes),
 			})
 			.returning()
-			.then(([row]) =>
-				row ? mapRowToUser<U["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
-			)
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted user");
+				return mapRowToUser<U["select"]>(row);
+			});
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -178,11 +178,22 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 			.then(([row]) => {
 				if (!row) return null;
 				return mapRowToUser<U["select"]>(row);
-			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+			});
 	}
 
-	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
+	async findUserByUniqueId(key: string, value: unknown): Promise<DatabaseUser<U["select"]> | null> {
+		if (!this.uniqueUserKeys.has(key)) {
+			throw new Error(`"${key}" is not a unique, non-primary attribute of the users table`);
+		}
+		const column = (getTableColumns(this.userTable) as Record<string, PgColumn | undefined>)[key];
+		if (!column) {
+			throw new Error(`"${key}" is not a column of the users table`);
+		}
+		const [row] = await this.db.select().from(this.userTable).where(eq(column, value)).limit(1);
+		return row ? mapRowToUser<U["select"]>(row) : null;
+	}
+
+	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<void> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return undefined;
 
@@ -190,21 +201,17 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 			.update(this.userTable)
 			.set(values)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
+			.then(() => undefined);
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
+	async deleteUserById(userId: string): Promise<void> {
 		return this.db
 			.delete(this.userTable)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
+			.then(() => undefined);
 	}
 
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -234,8 +241,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 				const dbUser = mapRowToUser<U["select"]>(userRow);
 
 				return { session: dbSession, user: dbUser };
-			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			});
 	}
 }
 

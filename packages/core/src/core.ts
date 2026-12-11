@@ -1,6 +1,7 @@
 import type { Adapter, AnyAdapter, InferSessionAttributes, InferUserAttributes } from "./adapter";
 import { SessionAPI } from "./api/session";
 import { UserAPI } from "./api/user";
+import { NyxError } from "./errors";
 import { TimeSpan } from "./time-span";
 
 /**
@@ -30,17 +31,6 @@ export interface NyxOptions<
 		 * @defaultValue {@link TimeSpan} of 1 hour (`new TimeSpan(1, "h")`)
 		 */
 		activityCheckInterval?: TimeSpan;
-		/**
-		 * Returns the current time used for expiry checks, creation
-		 * timestamps and `lastVerifiedAt` refresh.
-		 *
-		 * Session expiry is wall-clock based, so the default reads the
-		 * system clock. Override this in tests to control time
-		 * deterministically instead of sleeping against the real clock.
-		 *
-		 * @defaultValue `() => new Date()`
-		 */
-		now?: () => Date;
 		/**
 		 * Maps the session attributes stored in the database to the attributes
 		 * exposed to the application.
@@ -116,30 +106,28 @@ export class Nyx<
 	 * Creates a new nyx-auth instance.
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
-	 * @throws {Error} If `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
+	 * @throws {NyxError} with code `INVALID_OPTIONS` if `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
 	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs>) {
 		const inactivityTimeout = options.session.inactivityTimeout ?? new TimeSpan(10, "d");
 		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
 
 		if (inactivityTimeout.milliseconds() <= 0) {
-			throw new Error("Nyx: session.inactivityTimeout must be greater than zero");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.inactivityTimeout must be greater than zero");
 		}
 		if (activityCheckInterval.milliseconds() <= 0) {
-			throw new Error("Nyx: session.activityCheckInterval must be greater than zero");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.activityCheckInterval must be greater than zero");
 		}
 		if (activityCheckInterval.milliseconds() >= inactivityTimeout.milliseconds()) {
-			throw new Error("Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
 		}
 
 		const createId = options.user.createId ?? (() => crypto.randomUUID());
-		const now = options.session.now ?? (() => new Date());
 
 		this.session = new SessionAPI(
 			options.adapter,
 			inactivityTimeout,
 			activityCheckInterval,
-			now,
 			options.session.mapSessionAttributes,
 			options.user.mapUserAttributes
 		);

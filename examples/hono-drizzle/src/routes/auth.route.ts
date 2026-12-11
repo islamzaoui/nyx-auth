@@ -1,8 +1,7 @@
-import { type AuthSession, nyx } from "@/lib/auth/nyx";
+import { nyx } from "@/lib/auth/nyx";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
-import { findUserByUsername, listUserSessions } from "@/lib/db/users";
 import { baseFactory } from "@/lib/factory";
-import { fail, internalError, ok } from "@/lib/response";
+import { fail, ok } from "@/lib/response";
 import { getSessionMeta, toAuthSession } from "@/lib/utils";
 import { requireAuth } from "@/middlewares/require-auth.mw";
 import { validate } from "@/middlewares/validator.mw";
@@ -13,55 +12,68 @@ export const authRoute = baseFactory
 	.post("/signup", validate("json", credentialsSchema), async (c) => {
 		const { username, password } = c.req.valid("json");
 
-		if (await findUserByUsername(username)) {
+		const existing = await nyx.user.findUserByUniqueId("username", username);
+		if (existing) {
 			return fail(c, 409, "USERNAME_TAKEN", "Username is already taken");
 		}
 
 		const passwordHash = await hashPassword(password);
 		const user = await nyx.user.create({ username, passwordHash });
-		if (user instanceof Error) return internalError(c, "create user", user);
 
 		const result = await nyx.session.create(user.id, getSessionMeta(c));
-		if (result instanceof Error) return internalError(c, "create session", result);
 
 		return ok(c, "Signed up successfully", { session: toAuthSession(result.value, user), token: result.token }, 201);
 	})
 	.post("/signin", validate("json", credentialsSchema), async (c) => {
 		const { username, password } = c.req.valid("json");
 
-		const user = await findUserByUsername(username);
-		const validPassword = await verifyPassword(password, user?.passwordHash);
-		if (!user || !validPassword) {
+		// The unmapped record includes the password hash, which `mapUserAttributes` hides from the rest of the app.
+		const record = await nyx.user.raw.findUserByUniqueId("username", username);
+
+		const validPassword = await verifyPassword(password, record?.attributes.passwordHash);
+		if (!record || !validPassword) {
 			return fail(c, 401, "INVALID_CREDENTIALS", "Invalid username or password");
 		}
 
-		const result = await nyx.session.create(user.id, getSessionMeta(c));
-		if (result instanceof Error) return internalError(c, "create session", result);
+		const result = await nyx.session.create(record.id, getSessionMeta(c));
 
-		const publicUser = await nyx.user.get(user.id);
-		if (!publicUser || publicUser instanceof Error) return internalError(c, "fetch user", publicUser);
+		const user = await nyx.user.get(record.id);
+		if (!user) throw new Error(`User ${record.id} not found after sign in`);
 
-		return ok(c, "Signed in successfully", { session: toAuthSession(result.value, publicUser), token: result.token });
+		return ok(c, "Signed in successfully", { session: toAuthSession(result.value, user), token: result.token });
 	})
 	.get("/sessions", requireAuth, async (c) => {
 		const current = c.get("session");
-		const sessions = (await listUserSessions(current.user.id)).map((s): AuthSession & { current: boolean } => ({
-			...s,
-			user: current.user,
+		const result = await nyx.session.listByUserId(current.user.id);
+
+		const sessions = result.map((s) => ({
+			id: s.id,
+			ipAddress: s.ipAddress,
+			userAgent: s.userAgent,
+			createdAt: s.createdAt,
+			lastVerifiedAt: s.lastVerifiedAt,
 			current: s.id === current.id,
 		}));
 		return ok(c, "Sessions retrieved successfully", { sessions });
 	})
-	.delete("/sessions", requireAuth, async (c) => {
-		const result = await nyx.session.invalidateAll(c.get("session").user.id);
-		if (result instanceof Error) return internalError(c, "invalidate sessions", result);
-		return ok(c, "All sessions revoked");
-	})
 	.get("/sessions/current", requireAuth, (c) => {
 		return ok(c, "Current session retrieved successfully", { session: c.get("session") });
 	})
+	.delete("/sessions/all", requireAuth, async (c) => {
+		await nyx.session.invalidateAll(c.get("session").user.id);
+		return ok(c, "All sessions revoked");
+	})
+	.delete("/sessions/:id", requireAuth, async (c) => {
+		const userId = c.get("session").user.id;
+		const sessionId = c.req.param("id");
+
+		// Only the user's own sessions can be revoked; anything else looks like it does not exist.
+		const result = await nyx.session.invalidate(userId, sessionId);
+		if (!result) return fail(c, 404, "SESSION_NOT_FOUND", "Session not found");
+		return ok(c, "Session revoked");
+	})
 	.post("/logout", requireAuth, async (c) => {
-		const result = await nyx.session.invalidate(c.get("session").id);
-		if (result instanceof Error) return internalError(c, "invalidate session", result);
+		const { id, user } = c.get("session");
+		await nyx.session.invalidate(user.id, id);
 		return ok(c, "Logged out successfully");
 	});

@@ -72,7 +72,7 @@ packages:
 
 - Reorganized core into namespaced `nyx.session.*` and `nyx.user.*` APIs
 - Added `updateSessionAttributes(sessionId, attributes)` method
-- Fixed `UnexpectedError` constructor to accept cause directly
+- Fixed `NyxError` to be thrown with a typed `code` for invalid options
 ```
 
 Verbs: `Added` (feature), `Fixed` (bug), `Reorganized`/`Renamed` (refactor), `Removed`, `Updated` (docs).

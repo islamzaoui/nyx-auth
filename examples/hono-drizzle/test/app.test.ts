@@ -138,16 +138,45 @@ describe("sessions", () => {
 		expect(sessions.filter((s) => s.current).map((s) => s.id)).toEqual([session.id]);
 	});
 
-	test("DELETE /auth/sessions revokes every session", async () => {
+	test("DELETE /auth/sessions/all revokes every session", async () => {
 		const { username, token } = await signup();
 		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
 		const otherToken = (await jsonOf<{ token: string }>(other)).token;
 
-		const res = await client.auth.sessions.$delete({}, bearer(token));
+		const res = await client.auth.sessions.all.$delete({}, bearer(token));
 		expect(res.status).toBe(200);
 
 		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(401);
 		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(401);
+	});
+
+	test("DELETE /auth/sessions/:id revokes only the selected session", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherBody = await jsonOf<{ token: string; session: { id: string } }>(other);
+
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: otherBody.session.id } }, bearer(token));
+		expect(res.status).toBe(200);
+
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(200);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherBody.token))).status).toBe(401);
+	});
+
+	test("DELETE /auth/sessions/:id returns 404 for a session that belongs to another user", async () => {
+		const { token } = await signup();
+		const victim = await signup();
+
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: victim.session.id } }, bearer(token));
+		expect(res.status).toBe(404);
+		expect(await res.json()).toMatchObject({ code: "SESSION_NOT_FOUND" });
+
+		expect((await client.auth.sessions.current.$get({}, bearer(victim.token))).status).toBe(200);
+	});
+
+	test("DELETE /auth/sessions/:id requires authentication", async () => {
+		const { session } = await signup();
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: session.id } });
+		expect(res.status).toBe(401);
 	});
 });
 

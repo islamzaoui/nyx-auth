@@ -1,7 +1,14 @@
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export type ErrorCode = "VALIDATION_ERROR" | "UNAUTHORIZED" | "INVALID_CREDENTIALS" | "USERNAME_TAKEN" | "NOT_FOUND" | "INTERNAL_SERVER_ERROR";
+export type ErrorCode =
+	| "VALIDATION_ERROR"
+	| "UNAUTHORIZED"
+	| "INVALID_CREDENTIALS"
+	| "USERNAME_TAKEN"
+	| "SESSION_NOT_FOUND"
+	| "NOT_FOUND"
+	| "INTERNAL_SERVER_ERROR";
 
 export function ok<T extends object>(c: Context, message: string, data?: T, status: ContentfulStatusCode = 200) {
 	return c.json({ code: "OK" as const, message, ...data }, status);
