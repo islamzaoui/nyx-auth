@@ -1,11 +1,19 @@
 import type { Adapter, Attributes, DatabaseUser, UserUniqueKey } from "../adapter";
 import type { Nyx } from "../core";
-import type { AdapterError } from "../errors";
+import { AdapterError, NyxError } from "../errors";
 import { stripUserReservedAttributes } from "../utils/attributes";
 import type { User } from "../utils/types";
 
 /** The type of the value stored under the attribute `K`. */
 type UniqueValue<U extends Attributes, K extends UserUniqueKey<U>> = U["select"][K];
+
+/** Maps an adapter's `UNIQUE_VIOLATION` {@link AdapterError} to a {@link NyxError}; rethrows anything else. */
+function rethrowUniqueViolation(error: unknown): never {
+	if (error instanceof AdapterError && error.code === "UNIQUE_VIOLATION") {
+		throw new NyxError("UNIQUE_VIOLATION", "A user with one of these unique attributes already exists", { cause: error });
+	}
+	throw error;
+}
 
 /**
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.
@@ -64,15 +72,18 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 *
 	 * @param attributes - User attributes to store.
 	 * @returns The created user (with `mapUserAttributes` applied).
+	 * @throws {NyxError} with code `UNIQUE_VIOLATION` if a unique attribute, such as a username, is already taken.
 	 * @throws The adapter's error if the adapter fails to store the user.
 	 */
 	async create(attributes: U["insert"]): Promise<User<UserAttrs>> {
 		const id = this.createId();
 
-		const inserted = await this.adapter.insertUser({
-			id,
-			attributes: stripUserReservedAttributes(attributes),
-		});
+		const inserted = await this.adapter
+			.insertUser({
+				id,
+				attributes: stripUserReservedAttributes(attributes),
+			})
+			.catch(rethrowUniqueViolation);
 
 		return {
 			...this.mapUserAttributes(inserted.attributes),
@@ -148,9 +159,11 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * @throws The adapter's error if the adapter fails to update the user.
 	 */
 	async updateAttributes(id: string, attributes: Partial<U["select"]>): Promise<void> {
-		await this.adapter.updateUserById(id, {
-			attributes: stripUserReservedAttributes(attributes),
-		});
+		await this.adapter
+			.updateUserById(id, {
+				attributes: stripUserReservedAttributes(attributes),
+			})
+			.catch(rethrowUniqueViolation);
 	}
 
 	/**

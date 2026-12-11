@@ -5,8 +5,10 @@ import type { Adapter } from "./adapter";
  *
  * - `INVALID_OPTIONS`: the `Nyx` constructor received an invalid option.
  * - `INVALID_TIME_SPAN`: a `TimeSpan` was created with a value that cannot be represented.
+ * - `UNIQUE_VIOLATION`: creating or updating a user violated a unique constraint,
+ *   such as a username or email that is already taken. The original error is the `cause`.
  */
-export type NyxErrorCode = "INVALID_OPTIONS" | "INVALID_TIME_SPAN";
+export type NyxErrorCode = "INVALID_OPTIONS" | "INVALID_TIME_SPAN" | "UNIQUE_VIOLATION";
 
 /**
  * The codes an {@link AdapterError} can carry.
@@ -15,11 +17,13 @@ export type NyxErrorCode = "INVALID_OPTIONS" | "INVALID_TIME_SPAN";
  * - `INVALID_UNIQUE_KEY`: an adapter was asked to look a user up by an attribute
  *   that is not a unique, non-primary column.
  * - `INSERT_NOT_RETURNED`: an adapter inserted a row but could not read it back.
+ * - `UNIQUE_VIOLATION`: a user insert or update violated a unique constraint.
+ *   The database error is the `cause`.
  *
- * Database errors thrown by an {@link Adapter} are not wrapped in an
+ * Other database errors thrown by an {@link Adapter} are not wrapped in an
  * `AdapterError` and keep their original type.
  */
-export type AdapterErrorCode = "INVALID_OPTIONS" | "INVALID_UNIQUE_KEY" | "INSERT_NOT_RETURNED";
+export type AdapterErrorCode = "INVALID_OPTIONS" | "INVALID_UNIQUE_KEY" | "INSERT_NOT_RETURNED" | "UNIQUE_VIOLATION";
 
 /**
  * An error thrown by nyx-auth itself, such as invalid configuration.
@@ -41,8 +45,8 @@ export class NyxError extends Error {
 	/** What kind of failure this is. */
 	readonly code: NyxErrorCode;
 
-	constructor(code: NyxErrorCode, message: string) {
-		super(message);
+	constructor(code: NyxErrorCode, message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.code = code;
 	}
 }
@@ -73,8 +77,8 @@ export class AdapterError extends Error {
 	/** What kind of failure this is. */
 	readonly code: AdapterErrorCode;
 
-	constructor(code: AdapterErrorCode, message: string) {
-		super(message);
+	constructor(code: AdapterErrorCode, message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.code = code;
 	}
 }

@@ -2,6 +2,7 @@ import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate,
 import { and, type Column, eq, lte } from "drizzle-orm";
 import { getTableConfig, type PgAsyncDatabase, type PgColumn, type PgTableWithColumns } from "drizzle-orm/pg-core";
 import {
+	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
 	mapRowToSession,
@@ -141,7 +142,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const [row] = await this.db.insert(this.userTable).values(userInsertValues(user)).returning();
+		const [row] = await guardUniqueViolation(() => this.db.insert(this.userTable).values(userInsertValues(user)).returning());
 		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
@@ -161,7 +162,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 		const values = userUpdateValues(user);
 		if (!values) return;
 
-		await this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId));
+		await guardUniqueViolation(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
 	}
 
 	async deleteUserById(userId: string): Promise<void> {

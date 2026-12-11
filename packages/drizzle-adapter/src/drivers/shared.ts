@@ -85,6 +85,36 @@ export function resolveUniqueColumn(columns: Map<string, Column>, key: string): 
 	return column;
 }
 
+/**
+ * Returns true when `error`, or any error in its `cause` chain (drizzle wraps
+ * driver errors), is a unique constraint violation of SQLite, PostgreSQL or MySQL.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+	for (let current = error; current instanceof Error; current = current.cause as unknown) {
+		const code = (current as { code?: unknown }).code;
+		if (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY" || code === "23505" || code === "ER_DUP_ENTRY") {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Runs a user write and awaits it and converts a unique constraint violation into an
+ * {@link AdapterError} with code `UNIQUE_VIOLATION`, keeping the database
+ * error as its `cause`. Any other error propagates unchanged.
+ */
+export async function guardUniqueViolation<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+	try {
+		return await operation();
+	} catch (error) {
+		if (isUniqueViolation(error)) {
+			throw new AdapterError("UNIQUE_VIOLATION", "DrizzleAdapter: a unique constraint of the users table was violated", { cause: error });
+		}
+		throw error;
+	}
+}
+
 /** The error thrown when an inserted row cannot be read back. */
 export function insertNotReturned(entity: "session" | "user"): AdapterError {
 	return new AdapterError("INSERT_NOT_RETURNED", `DrizzleAdapter: failed to read back the inserted ${entity}`);

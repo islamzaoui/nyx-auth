@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Nyx } from "../../src";
+import { AdapterError, Nyx, NyxError } from "../../src";
 import { expectResult, MockAdapter } from "../utils/mock-adapter";
 
 function createNyx(adapter: MockAdapter, createId: () => string = () => "generated-id") {
@@ -226,5 +226,37 @@ describe("adapter errors", () => {
 			(caught: unknown) => caught
 		);
 		expect(error).toEqual(new Error("mock failure for findUserById"));
+	});
+});
+
+describe("nyx.user unique violations", () => {
+	test("create maps an adapter UNIQUE_VIOLATION to a NyxError and keeps the cause", async () => {
+		const adapter = new MockAdapter();
+		const cause = new AdapterError("UNIQUE_VIOLATION", "duplicate");
+		adapter.insertUser = () => Promise.reject(cause);
+		const nyx = createNyx(adapter);
+
+		const error = await nyx.user.create({ email: "a@b.c", passwordHash: "x" }).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(NyxError);
+		expect((error as NyxError).code).toBe("UNIQUE_VIOLATION");
+		expect((error as NyxError).cause).toBe(cause);
+	});
+
+	test("updateAttributes maps an adapter UNIQUE_VIOLATION to a NyxError", async () => {
+		const adapter = new MockAdapter();
+		adapter.updateUserById = () => Promise.reject(new AdapterError("UNIQUE_VIOLATION", "duplicate"));
+		const nyx = createNyx(adapter);
+
+		const error = await nyx.user.updateAttributes("user-1", { email: "a@b.c" }).catch((caught: unknown) => caught);
+		expect((error as NyxError).code).toBe("UNIQUE_VIOLATION");
+	});
+
+	test("other adapter errors propagate unchanged", async () => {
+		const adapter = new MockAdapter();
+		const failure = new Error("boom");
+		adapter.insertUser = () => Promise.reject(failure);
+		const nyx = createNyx(adapter);
+
+		await expect(nyx.user.create({ email: "a@b.c", passwordHash: "x" })).rejects.toBe(failure);
 	});
 });

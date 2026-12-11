@@ -1,6 +1,6 @@
+import { NyxError } from "@nyx-auth/core";
 import { nyx } from "@/lib/auth/nyx";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
-import { isUniqueViolation } from "@/lib/db/errors";
 import { baseFactory } from "@/lib/factory";
 import { fail, ok } from "@/lib/response";
 import { getSessionMeta, toAuthSession } from "@/lib/utils";
@@ -17,7 +17,7 @@ export const authRoute = baseFactory
 		// Rely on the unique constraint rather than checking first: a check-then-insert
 		// lets two concurrent signups for the same username race past the check.
 		const user = await nyx.user.create({ username, passwordHash }).catch((error: unknown) => {
-			if (isUniqueViolation(error)) return null;
+			if (error instanceof NyxError && error.code === "UNIQUE_VIOLATION") return null;
 			throw error;
 		});
 		if (!user) {

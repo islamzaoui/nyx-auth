@@ -218,6 +218,20 @@ export function runAdapterConformance(dialect: string, setup: () => Promise<Conf
 			});
 		});
 
+		test("throws UNIQUE_VIOLATION when inserting or updating a user into a taken unique value", async () => {
+			const { adapter } = await setup();
+			await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
+			await adapter.insertUser({ id: "user-2", attributes: { email: "d@e.f" } });
+
+			const inserted = await adapter.insertUser({ id: "user-3", attributes: { email: "a@b.c" } }).catch((e: unknown) => e);
+			expect(inserted).toBeInstanceOf(AdapterError);
+			expect((inserted as AdapterError).code).toBe("UNIQUE_VIOLATION");
+
+			const updated = await adapter.updateUserById("user-2", { attributes: { email: "a@b.c" } }).catch((e: unknown) => e);
+			expect(updated).toBeInstanceOf(AdapterError);
+			expect((updated as AdapterError).code).toBe("UNIQUE_VIOLATION");
+		});
+
 		test("round trips a session through Nyx", async () => {
 			const { adapter } = await setup();
 			const nyx = new Nyx({

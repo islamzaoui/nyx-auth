@@ -2,6 +2,7 @@ import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate,
 import { and, type Column, eq, lte } from "drizzle-orm";
 import { getTableConfig, type MySqlAsyncDatabase, type MySqlColumn, type MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import {
+	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
 	mapRowToSession,
@@ -143,11 +144,13 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const row = await this.db.transaction(async (tx) => {
-			await tx.insert(this.userTable).values(userInsertValues(user));
-			const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
-			return inserted;
-		});
+		const row = await guardUniqueViolation(() =>
+			this.db.transaction(async (tx) => {
+				await tx.insert(this.userTable).values(userInsertValues(user));
+				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
+				return inserted;
+			})
+		);
 		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
@@ -167,7 +170,7 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		const values = userUpdateValues(user);
 		if (!values) return;
 
-		await this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId));
+		await guardUniqueViolation(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
 	}
 
 	async deleteUserById(userId: string): Promise<void> {

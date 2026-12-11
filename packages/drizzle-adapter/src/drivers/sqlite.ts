@@ -2,6 +2,7 @@ import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate,
 import { and, type Column, eq, lte } from "drizzle-orm";
 import { getTableConfig, type SQLiteAsyncDatabase, type SQLiteColumn, type SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import {
+	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
 	mapRowToSession,
@@ -140,7 +141,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const [row] = await this.db.insert(this.userTable).values(userInsertValues(user)).returning().all();
+		const [row] = await guardUniqueViolation(() => this.db.insert(this.userTable).values(userInsertValues(user)).returning().all());
 		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
@@ -160,7 +161,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 		const values = userUpdateValues(user);
 		if (!values) return;
 
-		await this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run();
+		await guardUniqueViolation(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run());
 	}
 
 	async deleteUserById(userId: string): Promise<void> {
