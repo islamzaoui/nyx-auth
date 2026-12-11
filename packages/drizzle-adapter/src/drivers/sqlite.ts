@@ -1,7 +1,9 @@
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUpdate } from "@nyx-auth/core";
-import { and, type Column, eq, lte } from "drizzle-orm";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, DeleteExpiredSessionsOptions, SessionUpdate, UserUpdate } from "@nyx-auth/core";
+import { and, type Column, eq, inArray, ne } from "drizzle-orm";
 import { getTableConfig, type SQLiteAsyncDatabase, type SQLiteColumn, type SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import {
+	expiredSessionsCondition,
+	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
@@ -74,9 +76,10 @@ export type SQLiteUserTable = SQLiteTableWithColumns<{
 export function createSQLiteAdapter<S extends Attributes, U extends Attributes>(
 	db: SQLiteAsyncDatabase<any, any, any>,
 	sessionTable: SQLiteSessionTable,
-	userTable: SQLiteUserTable
+	userTable: SQLiteUserTable,
+	uniqueKeys: readonly string[] | undefined
 ): Adapter<S, U> {
-	return new SQLiteCoreAdapter<S, U>(db, sessionTable, userTable);
+	return new SQLiteCoreAdapter<S, U>(db, sessionTable, userTable, uniqueKeys);
 }
 
 class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
@@ -86,15 +89,20 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
 
-	constructor(db: SQLiteAsyncDatabase<any, any, any>, sessionTable: SQLiteSessionTable, userTable: SQLiteUserTable) {
+	constructor(
+		db: SQLiteAsyncDatabase<any, any, any>,
+		sessionTable: SQLiteSessionTable,
+		userTable: SQLiteUserTable,
+		uniqueKeys: readonly string[] | undefined
+	) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
-		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable));
+		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
-		const [row] = await this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning().all();
+		const [row] = await guardForeignKeyViolation(() => this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning().all());
 		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}
@@ -121,18 +129,34 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 		return deleted.length > 0;
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
-		const deleted = await this.db.delete(this.sessionTable).where(eq(this.sessionTable.userId, userId)).returning({ id: this.sessionTable.id }).all();
+	async deleteSessionsByUserId(userId: string, options?: { exceptSessionId?: string }): Promise<boolean> {
+		const deleted = await this.db
+			.delete(this.sessionTable)
+			.where(
+				and(
+					eq(this.sessionTable.userId, userId),
+					options?.exceptSessionId === undefined ? undefined : ne(this.sessionTable.id, options.exceptSessionId)
+				)
+			)
+			.returning({ id: this.sessionTable.id })
+			.all();
 		return deleted.length > 0;
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
-		const deleted = await this.db
-			.delete(this.sessionTable)
-			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
-			.returning({ id: this.sessionTable.id })
-			.all();
+	async deleteExpiredSessions(options: DeleteExpiredSessionsOptions): Promise<number> {
+		const expired = expiredSessionsCondition(this.sessionTable, options);
+		// `DELETE ... LIMIT` is not available in every SQLite build, so the limit goes into a subquery.
+		const condition =
+			options.limit === undefined
+				? expired
+				: inArray(this.sessionTable.id, this.db.select({ id: this.sessionTable.id }).from(this.sessionTable).where(expired).limit(options.limit));
+		const deleted = await this.db.delete(this.sessionTable).where(condition).returning({ id: this.sessionTable.id }).all();
 		return deleted.length;
+	}
+
+	async findSessionById(sessionId: string): Promise<DatabaseSession<S["select"]> | null> {
+		const row = await this.db.select().from(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).get();
+		return row ? mapRowToSession<S["select"]>(row) : null;
 	}
 
 	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
@@ -141,7 +165,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const [row] = await guardUniqueViolation(() => this.db.insert(this.userTable).values(userInsertValues(user)).returning().all());
+		const [row] = await guardUniqueViolation(this.userTable, () => this.db.insert(this.userTable).values(userInsertValues(user)).returning().all());
 		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
@@ -157,15 +181,19 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 		return row ? mapRowToUser<U["select"]>(row) : null;
 	}
 
-	async updateUserById(userId: string, user: UserUpdate<U>): Promise<void> {
+	async updateUserById(userId: string, user: UserUpdate<U>): Promise<boolean> {
 		const values = userUpdateValues(user);
-		if (!values) return;
+		if (!values) return false;
 
-		await guardUniqueViolation(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run());
+		const updated = await guardUniqueViolation(this.userTable, () =>
+			this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).returning({ id: this.userTable.id }).all()
+		);
+		return updated.length > 0;
 	}
 
-	async deleteUserById(userId: string): Promise<void> {
-		await this.db.delete(this.userTable).where(eq(this.userTable.id, userId)).run();
+	async deleteUserById(userId: string): Promise<boolean> {
+		const deleted = await this.db.delete(this.userTable).where(eq(this.userTable.id, userId)).returning({ id: this.userTable.id }).all();
+		return deleted.length > 0;
 	}
 
 	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null> {

@@ -43,6 +43,7 @@ export type {
 	Attributes,
 	DatabaseSession,
 	DatabaseUser,
+	DeleteExpiredSessionsOptions,
 	InferSessionAttributes,
 	InferUserAttributes,
 	SessionUpdate,
@@ -52,6 +53,6 @@ export type {
 export type { RawSessionAPI, SessionAPI } from "./api/session";
 export type { RawUserAPI, UserAPI } from "./api/user";
 export { Nyx, type NyxOptions } from "./core";
-export { AdapterError, type AdapterErrorCode, NyxError, type NyxErrorCode } from "./errors";
+export { AdapterError, type AdapterErrorCode, type ConstraintDetails, NyxError, type NyxErrorCode } from "./errors";
 export { TimeSpan, type TimeSpanUnit } from "./time-span";
 export type { Session, User } from "./utils/types";

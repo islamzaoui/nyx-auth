@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { isSecretHash, isUniqueViolation, normalizeBinary } from "../src/drivers/shared";
+import { getColumns } from "drizzle-orm";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { describeUniqueViolation, isForeignKeyViolation, isSecretHash, isUniqueViolation, normalizeBinary } from "../src/drivers/shared";
 
 describe("isSecretHash", () => {
 	test("accepts Uint8Array and Buffer", () => {
@@ -81,5 +83,74 @@ describe("isUniqueViolation", () => {
 		expect(isUniqueViolation(new Error("boom"))).toBe(false);
 		expect(isUniqueViolation("23505")).toBe(false);
 		expect(isUniqueViolation(null)).toBe(false);
+	});
+});
+
+const usersTable = sqliteTable("users", {
+	id: text("id").primaryKey(),
+	email: text("email_address").notNull().unique(),
+	tenant: text("tenant").notNull(),
+});
+const columns = getColumns(usersTable);
+
+function dbError(message: string, fields: Record<string, unknown>): Error {
+	return Object.assign(new Error(message), fields);
+}
+
+describe("describeUniqueViolation", () => {
+	test("reads the constraint and fields from a PostgreSQL error, mapping column names to attributes", () => {
+		const error = dbError("duplicate key value violates unique constraint", {
+			code: "23505",
+			constraint: "users_email_address_key",
+			detail: "Key (email_address)=(a@b.c) already exists.",
+		});
+		expect(describeUniqueViolation(error, columns)).toEqual({ primaryKey: false, constraint: "users_email_address_key", fields: ["email"] });
+	});
+
+	test("finds the database error inside a wrapping error", () => {
+		const inner = dbError("UNIQUE constraint failed: users.email_address, users.tenant", { code: "SQLITE_CONSTRAINT_UNIQUE" });
+		const wrapped = new Error("Failed query", { cause: inner });
+		expect(describeUniqueViolation(wrapped, columns)).toEqual({ primaryKey: false, fields: ["email", "tenant"] });
+	});
+
+	test("flags a SQLite primary key collision", () => {
+		const error = dbError("UNIQUE constraint failed: users.id", { code: "SQLITE_CONSTRAINT_PRIMARYKEY" });
+		expect(describeUniqueViolation(error, columns)).toEqual({ primaryKey: true, fields: ["id"] });
+	});
+
+	test("flags a PostgreSQL primary key collision from the violated columns", () => {
+		const error = dbError("duplicate key", { code: "23505", constraint: "users_pkey", detail: "Key (id)=(x) already exists." });
+		expect(describeUniqueViolation(error, columns).primaryKey).toBe(true);
+	});
+
+	test("reads the key name from a MySQL error and flags PRIMARY", () => {
+		const taken = dbError("Duplicate entry 'a@b.c' for key 'users.email'", { code: "ER_DUP_ENTRY", errno: 1062 });
+		expect(describeUniqueViolation(taken, columns)).toEqual({ primaryKey: false, constraint: "users.email" });
+
+		const primary = dbError("Duplicate entry 'x' for key 'users.PRIMARY'", { code: "ER_DUP_ENTRY", errno: 1062 });
+		expect(describeUniqueViolation(primary, columns)).toEqual({ primaryKey: true, constraint: "users.PRIMARY" });
+
+		const legacy = dbError("Duplicate entry 'x' for key 'PRIMARY'", { code: "ER_DUP_ENTRY", errno: 1062 });
+		expect(describeUniqueViolation(legacy, columns).primaryKey).toBe(true);
+	});
+
+	test("returns no details for an error that is not a unique violation", () => {
+		expect(describeUniqueViolation(new Error("boom"), columns)).toEqual({ primaryKey: false });
+	});
+});
+
+describe("isForeignKeyViolation", () => {
+	test("recognizes SQLite, PostgreSQL and MySQL missing-reference errors, also wrapped", () => {
+		expect(isForeignKeyViolation(dbError("FOREIGN KEY constraint failed", { code: "SQLITE_CONSTRAINT_FOREIGNKEY" }))).toBe(true);
+		expect(isForeignKeyViolation(dbError("FOREIGN KEY constraint failed", { code: "SQLITE_CONSTRAINT" }))).toBe(true);
+		expect(isForeignKeyViolation(dbError("insert violates foreign key constraint", { code: "23503" }))).toBe(true);
+		expect(isForeignKeyViolation(dbError("Cannot add or update a child row", { code: "ER_NO_REFERENCED_ROW_2", errno: 1452 }))).toBe(true);
+		expect(isForeignKeyViolation(new Error("Failed query", { cause: dbError("x", { errno: 1452 }) }))).toBe(true);
+	});
+
+	test("ignores other errors, including deleting a referenced row", () => {
+		expect(isForeignKeyViolation(new Error("boom"))).toBe(false);
+		expect(isForeignKeyViolation(dbError("Cannot delete or update a parent row", { code: "ER_ROW_IS_REFERENCED_2", errno: 1451 }))).toBe(false);
+		expect(isForeignKeyViolation(dbError("duplicate", { code: "23505" }))).toBe(false);
 	});
 });

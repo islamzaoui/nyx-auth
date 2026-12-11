@@ -1,19 +1,20 @@
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { SESSION_TIMEOUT } from "@/lib/auth/nyx";
 
 export const SESSION_COOKIE = "session";
 
-// Matches the default `session.inactivityTimeout` of nyx (10 days).
-const MAX_AGE_SECONDS = 10 * 24 * 60 * 60;
-
-/** Stores the session token in an `HttpOnly`, `SameSite=Lax` cookie, `Secure` on HTTPS. */
+/**
+ * Stores the session token in an `HttpOnly`, `SameSite=Lax` cookie, `Secure` on HTTPS.
+ * Call it again whenever the session is refreshed to push the expiry back.
+ */
 export function setSessionCookie(c: Context, token: string) {
 	setCookie(c, SESSION_COOKIE, token, {
 		httpOnly: true,
 		secure: new URL(c.req.url).protocol === "https:",
 		sameSite: "Lax",
 		path: "/",
-		maxAge: MAX_AGE_SECONDS,
+		maxAge: SESSION_TIMEOUT.seconds(),
 	});
 }
 

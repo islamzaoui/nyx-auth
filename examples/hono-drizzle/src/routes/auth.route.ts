@@ -85,7 +85,7 @@ export const authRoute = baseFactory
 	})
 	.post("/password", requireAuth, validate("json", changePasswordSchema), async (c) => {
 		const { currentPassword, newPassword } = c.req.valid("json");
-		const { user } = c.get("session");
+		const { id: sessionId, user } = c.get("session");
 
 		const record = await nyx.user.raw.get(user.id);
 		if (!record || !(await verifyPassword(currentPassword, record.attributes.passwordHash))) {
@@ -94,10 +94,13 @@ export const authRoute = baseFactory
 
 		await nyx.user.updateAttributes(user.id, { passwordHash: await hashPassword(newPassword) });
 
-		// A changed password must sign out every device, this one included, which
-		// then gets a fresh session so the user stays signed in here.
-		await nyx.session.invalidateAll(user.id);
-		const result = await nyx.session.create(user.id, getSessionMeta(c));
+		// A changed password signs out every other device. This one stays signed in,
+		// but gets a new secret so a token that leaked before the change stops working.
+		await nyx.session.invalidateAll(user.id, { except: sessionId });
+		const result = await nyx.session.rotate(user.id, sessionId);
+		if (!result) {
+			return fail(c, 401, "UNAUTHORIZED", "Session expired");
+		}
 		setSessionCookie(c, result.token);
 
 		return ok(c, "Password changed successfully", { session: toAuthSession(result.value, user), token: result.token });

@@ -100,7 +100,8 @@ if (!url) {
 	runAdapterConformance("mysql", async () => {
 		const db = await freshDatabase();
 		return {
-			adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users } }),
+			adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users }, uniqueKeys: ["email"] }),
+			reportsViolatedFields: false,
 			countSessions: async () => {
 				const [rows] = await pool.query("SELECT COUNT(*) AS count FROM sessions");
 				return Number((rows as { count: number }[])[0]?.count ?? 0);
@@ -111,7 +112,7 @@ if (!url) {
 	describe("DrizzleAdapter mysql unique attribute detection", () => {
 		async function createAdapter() {
 			const db = await freshDatabase();
-			const adapter = DrizzleAdapter.mysql({ db, tables: { sessions, users: uniqueUsers } });
+			const adapter = DrizzleAdapter.mysql({ db, tables: { sessions, users: uniqueUsers }, uniqueKeys: ["email", "username"] });
 			await adapter.insertUser({
 				id: "user-1",
 				attributes: { username: "alice", email: "a@b.c", nickname: "al", tenant: "t1", code: "c1" },
@@ -136,6 +137,7 @@ if (!url) {
 			const adapter = await createAdapter();
 
 			for (const key of ["nickname", "tenant", "code"] as const) {
+				// @ts-expect-error the types only accept declared unique keys; this checks the runtime guard too
 				await expect(adapter.findUserByUniqueAttribute(key, "x")).rejects.toBeInstanceOf(AdapterError);
 			}
 		});

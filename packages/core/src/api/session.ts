@@ -1,5 +1,6 @@
 import type { Adapter, Attributes, DatabaseSession } from "../adapter";
 import type { Nyx, NyxOptions } from "../core";
+import { AdapterError, NyxError } from "../errors";
 import type { TimeSpan } from "../time-span";
 import { stripSessionReservedAttributes } from "../utils/attributes";
 import { constantTimeEqual, generateSessionId, hashSecret } from "../utils/crypto";
@@ -14,6 +15,23 @@ const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{20,64}\.[a-kmnp-z2-9]{20,64}$/;
 // exists so `constantTimeEqual` runs its full byte loop at the same cost as
 // the real comparison.
 const DUMMY_SECRET_HASH = new Uint8Array(32);
+
+/** The timeouts a {@link SessionAPI} enforces. */
+export interface SessionTimeouts {
+	inactivityTimeout: TimeSpan;
+	activityCheckInterval: TimeSpan;
+}
+
+/** Maps an adapter's `FOREIGN_KEY_VIOLATION` {@link AdapterError} to a `USER_NOT_FOUND` {@link NyxError}; rethrows anything else. */
+function rethrowForeignKeyViolation(error: unknown): never {
+	if (AdapterError.is(error) && error.code === "FOREIGN_KEY_VIOLATION") {
+		throw new NyxError("USER_NOT_FOUND", "Cannot create a session: the user does not exist", { cause: error });
+	}
+	throw error;
+}
+
+/** The trailing `attributes` parameter of `create`: optional when every insert attribute is optional. */
+type CreateAttributesArgs<T> = Record<never, never> extends T ? [attributes?: T] : [attributes: T];
 
 /**
  * The session API, accessed through `nyx.session.*` on a {@link Nyx} instance.
@@ -47,14 +65,13 @@ export class SessionAPI<
 
 	constructor(
 		adapter: Adapter<S, U>,
-		inactivityTimeout: TimeSpan,
-		activityCheckInterval: TimeSpan,
+		timeouts: SessionTimeouts,
 		mapSessionAttributes: (databaseSessionAttributes: S["select"]) => SessionAttrs,
 		mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs
 	) {
 		this.adapter = adapter;
-		this.inactivityTimeout = inactivityTimeout;
-		this.activityCheckInterval = activityCheckInterval;
+		this.inactivityTimeout = timeouts.inactivityTimeout;
+		this.activityCheckInterval = timeouts.activityCheckInterval;
 		this.mapSessionAttributes = mapSessionAttributes;
 		this.mapUserAttributes = mapUserAttributes;
 		this.raw = new RawSessionAPI(adapter);
@@ -93,11 +110,13 @@ export class SessionAPI<
 	 * ```
 	 *
 	 * @param userId - The id of the user the session belongs to.
-	 * @param attributes - Session attributes to store.
+	 * @param attributes - Session attributes to store. Optional when the session table has no required attributes.
 	 * @returns The session token and value.
+	 * @throws {NyxError} with code `USER_NOT_FOUND` if the user does not exist. This is only detected when the
+	 * database enforces the foreign key from sessions to users; without it an orphan session is stored.
 	 * @throws The adapter's error if the adapter fails to store the session.
 	 */
-	async create(userId: string, attributes: S["insert"]): Promise<{ token: string; value: Session<SessionAttrs> }> {
+	async create(userId: string, ...[attributes]: CreateAttributesArgs<S["insert"]>): Promise<{ token: string; value: Session<SessionAttrs> }> {
 		const now = new Date();
 
 		const id = generateSessionId();
@@ -106,14 +125,16 @@ export class SessionAPI<
 
 		const token = `${id}.${secret}`;
 
-		const inserted = await this.adapter.insertSession({
-			id,
-			userId,
-			secretHash,
-			createdAt: now,
-			lastVerifiedAt: now,
-			attributes: stripSessionReservedAttributes(attributes),
-		});
+		const inserted = await this.adapter
+			.insertSession({
+				id,
+				userId,
+				secretHash,
+				createdAt: now,
+				lastVerifiedAt: now,
+				attributes: stripSessionReservedAttributes(attributes ?? {}) as S["insert"],
+			})
+			.catch(rethrowForeignKeyViolation);
 
 		return {
 			token,
@@ -124,11 +145,14 @@ export class SessionAPI<
 	/**
 	 * Validates a session token and returns the session and its user.
 	 *
-	 * - Returns `null` when the token is malformed, the session does not
+	 * - Returns `null` when the token is missing or malformed, the session does not
 	 *   exist, the secret is wrong, or the session has expired.
 	 * - Deletes expired sessions and refreshes `lastVerifiedAt` when the
 	 *   {@link NyxOptions.session.activityCheckInterval} has elapsed. Both
 	 *   are best-effort writes: failures never change the validation result.
+	 * - `fresh` is `true` when `lastVerifiedAt` was just refreshed, which pushes
+	 *   the expiry back by the inactivity timeout. Use it to re-send the session
+	 *   cookie so its expiry moves along.
 	 *
 	 * ### Example
 	 *
@@ -137,15 +161,18 @@ export class SessionAPI<
 	 * if (!result) {
 	 * 	// not authenticated
 	 * }
-	 * const { session, user } = result;
+	 * const { session, user, fresh } = result;
+	 * if (fresh) {
+	 * 	// re-set the session cookie to extend its expiration
+	 * }
 	 * ```
 	 *
-	 * @param token - The session token, e.g. read from a cookie.
-	 * @returns The validated session and its user, or `null` if invalid.
+	 * @param token - The session token, e.g. read from a cookie. `null` and `undefined` are accepted and never valid.
+	 * @returns The validated session, its user and whether it was just refreshed, or `null` if invalid.
 	 * @throws The adapter's error if the adapter fails to look up the session.
 	 */
-	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
-		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
+	async validateToken(token: string | null | undefined): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs>; fresh: boolean } | null> {
+		if (typeof token !== "string" || !SESSION_TOKEN_PATTERN.test(token)) return null;
 
 		const separator = token.indexOf(".");
 		const sessionId = token.slice(0, separator);
@@ -187,12 +214,14 @@ export class SessionAPI<
 		}
 
 		let lastVerifiedAt = dbSession.lastVerifiedAt;
+		let fresh = false;
 		if (this.activityCheckInterval.elapsedSince(dbSession.lastVerifiedAt, now)) {
 			// The refresh is a best-effort write: whether the adapter throws,
 			// the session stays valid and keeps its previous lastVerifiedAt.
 			const refreshed = await this.adapter.updateSessionById(dbSession.userId, dbSession.id, { lastVerifiedAt: now }).catch(() => false);
 			if (refreshed) {
 				lastVerifiedAt = now;
+				fresh = true;
 			}
 		}
 
@@ -202,6 +231,7 @@ export class SessionAPI<
 				...this.mapUserAttributes(dbUser.attributes),
 				id: dbUser.id,
 			},
+			fresh,
 		};
 	}
 
@@ -231,19 +261,35 @@ export class SessionAPI<
 	}
 
 	/**
-	 * Deletes all expired sessions.
+	 * Deletes expired sessions.
 	 *
 	 * A session is expired when it has exceeded the inactivity timeout — the
 	 * same check used during validation. Expired sessions are normally only
 	 * deleted lazily when their token is re-presented, so call this regularly
 	 * (e.g. on a cron job) to stop stale rows from accumulating.
 	 *
+	 * On a large table, pass a `limit` and call again until fewer sessions
+	 * than the limit are deleted, so one huge `DELETE` does not lock the table:
+	 *
+	 * ```ts
+	 * while ((await nyx.session.invalidateExpiredSessions({ limit: 1000 })) === 1000) {}
+	 * ```
+	 *
+	 * @param options - `limit` caps how many sessions are deleted by this call.
 	 * @returns The number of sessions deleted.
+	 * @throws {NyxError} with code `INVALID_OPTIONS` if `limit` is not a positive integer.
 	 * @throws The adapter's error if the adapter fails to delete the sessions.
 	 */
-	async invalidateExpiredSessions(): Promise<number> {
-		const olderThan = new Date(Date.now() - this.inactivityTimeout.milliseconds());
-		return this.adapter.deleteExpiredSessions(olderThan);
+	async invalidateExpiredSessions(options: { limit?: number } = {}): Promise<number> {
+		const { limit } = options;
+		if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
+			throw new NyxError("INVALID_OPTIONS", "invalidateExpiredSessions: limit must be a positive integer");
+		}
+
+		return this.adapter.deleteExpiredSessions({
+			inactiveBefore: new Date(Date.now() - this.inactivityTimeout.milliseconds()),
+			...(limit !== undefined && { limit }),
+		});
 	}
 
 	/**
@@ -252,12 +298,20 @@ export class SessionAPI<
 	 * Use this for "sign out everywhere". Note that
 	 * {@link UserAPI#delete} already invalidates the user's sessions.
 	 *
+	 * Pass `except` to keep one session, e.g. the current one after a
+	 * password change ("sign out all other devices"):
+	 *
+	 * ```ts
+	 * await nyx.session.invalidateAll(user.id, { except: session.id });
+	 * ```
+	 *
 	 * @param userId - The id of the user whose sessions to delete.
+	 * @param options - `except` is the id of a session to keep.
 	 * @returns `true` if at least one session was deleted, `false` otherwise.
 	 * @throws The adapter's error if the adapter fails to delete the sessions.
 	 */
-	async invalidateAll(userId: string): Promise<boolean> {
-		return this.adapter.deleteSessionsByUserId(userId);
+	async invalidateAll(userId: string, options?: { except?: string }): Promise<boolean> {
+		return this.adapter.deleteSessionsByUserId(userId, options?.except === undefined ? undefined : { exceptSessionId: options.except });
 	}
 
 	/**
@@ -281,9 +335,7 @@ export class SessionAPI<
 		const sessions = await this.adapter.findSessionsByUserId(userId);
 
 		const now = new Date();
-		return sessions
-			.filter((session) => !this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now))
-			.map((session) => this.toPublicSession(session));
+		return sessions.filter((session) => !this.isExpired(session, now)).map((session) => this.toPublicSession(session));
 	}
 
 	/**
@@ -317,8 +369,47 @@ export class SessionAPI<
 		});
 	}
 
+	/**
+	 * Issues a new secret for an existing session, keeping the session row, its
+	 * id and its attributes. The previous token stops working immediately.
+	 *
+	 * Rotate after a privilege change (sign in, 2FA completion, role change)
+	 * to defend against session fixation, then hand the new token to the
+	 * client.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const rotated = await nyx.session.rotate(user.id, session.id);
+	 * if (rotated) setSessionCookie(c, rotated.token);
+	 * ```
+	 *
+	 * @param userId - The id of the user the session must belong to.
+	 * @param sessionId - The id of the session to rotate.
+	 * @returns The new token and the session, or `null` if no active session of that user matched.
+	 * @throws The adapter's error if the adapter fails to fetch or update the session.
+	 */
+	async rotate(userId: string, sessionId: string): Promise<{ token: string; value: Session<SessionAttrs> } | null> {
+		const record = await this.raw.get(sessionId);
+		if (!record || record.userId !== userId || this.isExpired(record, new Date())) return null;
+
+		const secret = generateSessionId();
+		const secretHash = await hashSecret(secret);
+		const updated = await this.adapter.updateSessionById(userId, sessionId, { secretHash });
+		if (!updated) return null;
+
+		return {
+			token: `${sessionId}.${secret}`,
+			value: this.toPublicSession({ ...record, secretHash }),
+		};
+	}
+
+	private isExpired(session: DatabaseSession<S["select"]>, now: Date): boolean {
+		return this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now);
+	}
+
 	private async checkSessionExpiry(session: DatabaseSession<S["select"]>, now: Date): Promise<DatabaseSession<S["select"]> | null> {
-		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
+		if (this.isExpired(session, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds or throws, so failures are
 			// ignored and the row is retried on the next validation.
@@ -379,12 +470,19 @@ export class RawSessionAPI<S extends Attributes = Attributes, U extends Attribut
 	 * const record = await nyx.session.raw.get(sessionId);
 	 * ```
 	 *
+	 * Uses the adapter's `findSessionById` when it has one. Otherwise the
+	 * session is read together with its user, so a session whose user is
+	 * missing is not found.
+	 *
 	 * @param id - The id of the session to fetch.
 	 * @returns The stored session (including the secret hash), or `null` if no
-	 * session with that id exists or its user is missing.
+	 * session with that id exists.
 	 * @throws The adapter's error if the adapter fails to fetch the session.
 	 */
 	async get(id: string): Promise<DatabaseSession<S["select"]> | null> {
+		if (this.adapter.findSessionById) {
+			return this.adapter.findSessionById(id);
+		}
 		const combined = await this.adapter.findSessionWithUserById(id);
 		return combined?.session ?? null;
 	}

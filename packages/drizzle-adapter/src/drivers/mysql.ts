@@ -1,7 +1,9 @@
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUpdate } from "@nyx-auth/core";
-import { and, type Column, eq, lte } from "drizzle-orm";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, DeleteExpiredSessionsOptions, SessionUpdate, UserUpdate } from "@nyx-auth/core";
+import { and, type Column, eq, ne } from "drizzle-orm";
 import { getTableConfig, type MySqlAsyncDatabase, type MySqlColumn, type MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import {
+	expiredSessionsCondition,
+	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
@@ -77,9 +79,10 @@ export type MySQLUserTable = MySqlTableWithColumns<{
 export function createMySQLAdapter<S extends Attributes, U extends Attributes>(
 	db: MySqlAsyncDatabase<any, any>,
 	sessionTable: MySQLSessionTable,
-	userTable: MySQLUserTable
+	userTable: MySQLUserTable,
+	uniqueKeys: readonly string[] | undefined
 ): Adapter<S, U> {
-	return new MySQLCoreAdapter<S, U>(db, sessionTable, userTable);
+	return new MySQLCoreAdapter<S, U>(db, sessionTable, userTable, uniqueKeys);
 }
 
 class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
@@ -89,22 +92,29 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
 
-	constructor(db: MySqlAsyncDatabase<any, any>, sessionTable: MySQLSessionTable, userTable: MySQLUserTable) {
+	constructor(
+		db: MySqlAsyncDatabase<any, any>,
+		sessionTable: MySQLSessionTable,
+		userTable: MySQLUserTable,
+		uniqueKeys: readonly string[] | undefined
+	) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
-		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable));
+		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
-		const row = await this.db.transaction(async (tx) => {
-			await tx.insert(this.sessionTable).values(sessionInsertValues(session));
-			const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
-			return inserted;
-		});
+		const row = await guardForeignKeyViolation(() =>
+			this.db.transaction(async (tx) => {
+				await tx.insert(this.sessionTable).values(sessionInsertValues(session));
+				const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
+				return inserted;
+			})
+		);
 		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}
@@ -128,14 +138,27 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		return affectedRows(result) > 0;
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
-		const result = await this.db.delete(this.sessionTable).where(eq(this.sessionTable.userId, userId));
+	async deleteSessionsByUserId(userId: string, options?: { exceptSessionId?: string }): Promise<boolean> {
+		const result = await this.db
+			.delete(this.sessionTable)
+			.where(
+				and(
+					eq(this.sessionTable.userId, userId),
+					options?.exceptSessionId === undefined ? undefined : ne(this.sessionTable.id, options.exceptSessionId)
+				)
+			);
 		return affectedRows(result) > 0;
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
-		const result = await this.db.delete(this.sessionTable).where(lte(this.sessionTable.lastVerifiedAt, olderThan));
+	async deleteExpiredSessions(options: DeleteExpiredSessionsOptions): Promise<number> {
+		const query = this.db.delete(this.sessionTable).where(expiredSessionsCondition(this.sessionTable, options));
+		const result = await (options.limit === undefined ? query : query.limit(options.limit));
 		return affectedRows(result);
+	}
+
+	async findSessionById(sessionId: string): Promise<DatabaseSession<S["select"]> | null> {
+		const [row] = await this.db.select().from(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).limit(1);
+		return row ? mapRowToSession<S["select"]>(row) : null;
 	}
 
 	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
@@ -144,7 +167,7 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const row = await guardUniqueViolation(() =>
+		const row = await guardUniqueViolation(this.userTable, () =>
 			this.db.transaction(async (tx) => {
 				await tx.insert(this.userTable).values(userInsertValues(user));
 				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
@@ -166,15 +189,17 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		return row ? mapRowToUser<U["select"]>(row) : null;
 	}
 
-	async updateUserById(userId: string, user: UserUpdate<U>): Promise<void> {
+	async updateUserById(userId: string, user: UserUpdate<U>): Promise<boolean> {
 		const values = userUpdateValues(user);
-		if (!values) return;
+		if (!values) return false;
 
-		await guardUniqueViolation(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
+		const result = await guardUniqueViolation(this.userTable, () => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
+		return affectedRows(result) > 0;
 	}
 
-	async deleteUserById(userId: string): Promise<void> {
-		await this.db.delete(this.userTable).where(eq(this.userTable.id, userId));
+	async deleteUserById(userId: string): Promise<boolean> {
+		const result = await this.db.delete(this.userTable).where(eq(this.userTable.id, userId));
+		return affectedRows(result) > 0;
 	}
 
 	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null> {

@@ -1,5 +1,13 @@
-import { AdapterError, type DatabaseSession, type DatabaseUser, type SessionUpdate, type UserUpdate } from "@nyx-auth/core";
-import { type Column, getColumns, getTableName, type Table } from "drizzle-orm";
+import {
+	AdapterError,
+	type ConstraintDetails,
+	type DatabaseSession,
+	type DatabaseUser,
+	type DeleteExpiredSessionsOptions,
+	type SessionUpdate,
+	type UserUpdate,
+} from "@nyx-auth/core";
+import { type Column, getColumns, getTableName, lte, type SQL, type Table } from "drizzle-orm";
 
 type Row = Record<string, unknown>;
 
@@ -64,6 +72,23 @@ export function assertSessionTableColumns(sessionTable: Table): void {
 }
 
 /**
+ * Validates the tables given to an adapter factory: they must have distinct
+ * names and the session table's base columns must be able to hold what
+ * nyx-auth writes.
+ *
+ * @throws {AdapterError} with code `INVALID_OPTIONS`.
+ */
+export function assertTables(sessionTable: Table, userTable: Table): void {
+	if (getTableName(sessionTable) === getTableName(userTable)) {
+		throw new AdapterError(
+			"INVALID_OPTIONS",
+			`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(sessionTable)}"`
+		);
+	}
+	assertSessionTableColumns(sessionTable);
+}
+
+/**
  * The parts of a drizzle table definition needed to find its unique columns.
  * Each dialect's `getTableConfig` returns a structure that fits this shape.
  */
@@ -111,13 +136,40 @@ function hasName(value: unknown): value is { name: string } {
 }
 
 /**
- * Resolves the unique, non-primary columns of a user table once, keyed by
- * attribute name, so lookups do not re-read the table definition.
+ * Resolves the columns of a user table that can be looked up by a unique
+ * value, once, keyed by attribute name, so lookups do not re-read the table
+ * definition.
+ *
+ * By default these are the unique columns found in the table definition.
+ * `uniqueKeys` optionally narrows them to the ones the application declared
+ * (which is also what the types then allow in `nyx.user.getBy`). Every
+ * declared key must really be unique in the schema, otherwise a lookup could
+ * match several rows, so this throws instead of letting the declaration drift
+ * from the database. Only declared keys are returned, so the runtime accepts
+ * exactly what the types accept.
+ *
+ * @throws {AdapterError} with code `INVALID_OPTIONS` for a declared key that is not a unique, non-primary column.
  */
-export function uniqueUserColumns(userTable: Table, config: Omit<UniqueColumnsInput, "columns">): Map<string, Column> {
+export function uniqueUserColumns(
+	userTable: Table,
+	config: Omit<UniqueColumnsInput, "columns">,
+	uniqueKeys?: readonly string[] | undefined
+): Map<string, Column> {
 	const columns = getColumns(userTable) as Record<string, Column>;
-	const keys = findUniqueAttributeKeys({ ...config, columns });
-	return new Map([...keys].map((key) => [key, columns[key] as Column]));
+	const schemaKeys = findUniqueAttributeKeys({ ...config, columns });
+	if (!uniqueKeys) {
+		return new Map([...schemaKeys].map((key) => [key, columns[key] as Column]));
+	}
+
+	const invalid = uniqueKeys.filter((key) => !schemaKeys.has(key));
+	if (invalid.length > 0) {
+		const available = [...schemaKeys].map((key) => `"${key}"`).join(", ") || "none";
+		throw new AdapterError(
+			"INVALID_OPTIONS",
+			`DrizzleAdapter: uniqueKeys ${invalid.map((key) => `"${key}"`).join(", ")} of table "${getTableName(userTable)}" must be unique, non-primary columns (unique in the schema: ${available})`
+		);
+	}
+	return new Map(uniqueKeys.map((key) => [key, columns[key] as Column]));
 }
 
 /**
@@ -135,10 +187,47 @@ export function resolveUniqueColumn(columns: Map<string, Column>, key: string): 
 const UNIQUE_VIOLATION_CODES = new Set(["SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY", "23505", "ER_DUP_ENTRY"]);
 // SQLite extended result codes: SQLITE_CONSTRAINT_UNIQUE and SQLITE_CONSTRAINT_PRIMARYKEY.
 const SQLITE_UNIQUE_EXTENDED_CODES = new Set([2067, 1555]);
+const SQLITE_PRIMARYKEY_CODES = new Set(["SQLITE_CONSTRAINT_PRIMARYKEY", 1555]);
 // MySQL ER_DUP_ENTRY, also reported by MySQL-compatible serverless drivers.
 const MYSQL_DUP_ENTRY_ERRNO = 1062;
 // Last resort for drivers that only expose a message (e.g. Cloudflare D1).
 const UNIQUE_VIOLATION_MESSAGE = /UNIQUE constraint failed|Duplicate entry|duplicate key value violates unique constraint/i;
+
+const FOREIGN_KEY_VIOLATION_CODES = new Set(["SQLITE_CONSTRAINT_FOREIGNKEY", "23503", "ER_NO_REFERENCED_ROW", "ER_NO_REFERENCED_ROW_2"]);
+// SQLite SQLITE_CONSTRAINT_FOREIGNKEY, MySQL ER_NO_REFERENCED_ROW_2 and ER_NO_REFERENCED_ROW.
+const FOREIGN_KEY_VIOLATION_ERRNOS = new Set([787, 1452, 1216]);
+const FOREIGN_KEY_VIOLATION_MESSAGE = /FOREIGN KEY constraint failed|violates foreign key constraint|foreign key constraint fails/i;
+
+interface DriverErrorFields {
+	code?: unknown;
+	extendedCode?: unknown;
+	errno?: unknown;
+}
+
+/** Yields `error` and every error in its `cause` chain (drizzle wraps driver errors). */
+function* errorChain(error: unknown): Generator<Error> {
+	for (let current = error; current instanceof Error; current = current.cause as unknown) {
+		yield current;
+	}
+}
+
+function matchesUniqueViolation(error: Error): boolean {
+	const { code, extendedCode, errno } = error as DriverErrorFields;
+	if (typeof code === "string" && UNIQUE_VIOLATION_CODES.has(code)) return true;
+	if (typeof extendedCode === "string" && UNIQUE_VIOLATION_CODES.has(extendedCode)) return true;
+	if (typeof extendedCode === "number" && SQLITE_UNIQUE_EXTENDED_CODES.has(extendedCode)) return true;
+	if (typeof errno === "number" && (errno === MYSQL_DUP_ENTRY_ERRNO || SQLITE_UNIQUE_EXTENDED_CODES.has(errno))) return true;
+	return UNIQUE_VIOLATION_MESSAGE.test(error.message);
+}
+
+function matchesForeignKeyViolation(error: Error): boolean {
+	const { code, extendedCode, errno } = error as DriverErrorFields;
+	if (typeof code === "string" && FOREIGN_KEY_VIOLATION_CODES.has(code)) return true;
+	if (typeof extendedCode === "string" && FOREIGN_KEY_VIOLATION_CODES.has(extendedCode)) return true;
+	if (typeof extendedCode === "number" && FOREIGN_KEY_VIOLATION_ERRNOS.has(extendedCode)) return true;
+	if (typeof errno === "number" && FOREIGN_KEY_VIOLATION_ERRNOS.has(errno)) return true;
+	return FOREIGN_KEY_VIOLATION_MESSAGE.test(error.message);
+}
 
 /**
  * Returns true when `error`, or any error in its `cause` chain (drizzle wraps
@@ -150,31 +239,142 @@ const UNIQUE_VIOLATION_MESSAGE = /UNIQUE constraint failed|Duplicate entry|dupli
  * and falls back to the message for drivers that expose nothing else (D1).
  */
 export function isUniqueViolation(error: unknown): boolean {
-	for (let current = error; current instanceof Error; current = current.cause as unknown) {
-		const { code, extendedCode, errno } = current as { code?: unknown; extendedCode?: unknown; errno?: unknown };
-		if (typeof code === "string" && UNIQUE_VIOLATION_CODES.has(code)) return true;
-		if (typeof extendedCode === "string" && UNIQUE_VIOLATION_CODES.has(extendedCode)) return true;
-		if (typeof extendedCode === "number" && SQLITE_UNIQUE_EXTENDED_CODES.has(extendedCode)) return true;
-		if (typeof errno === "number" && (errno === MYSQL_DUP_ENTRY_ERRNO || SQLITE_UNIQUE_EXTENDED_CODES.has(errno))) return true;
-		if (UNIQUE_VIOLATION_MESSAGE.test(current.message)) return true;
+	for (const current of errorChain(error)) {
+		if (matchesUniqueViolation(current)) return true;
 	}
 	return false;
 }
 
 /**
- * Runs a user write and awaits it and converts a unique constraint violation into an
- * {@link AdapterError} with code `UNIQUE_VIOLATION`, keeping the database
- * error as its `cause`. Any other error propagates unchanged.
+ * Returns true when `error`, or any error in its `cause` chain, is a foreign
+ * key violation caused by a missing referenced row: SQLite
+ * `SQLITE_CONSTRAINT_FOREIGNKEY`, PostgreSQL `23503` and MySQL
+ * `ER_NO_REFERENCED_ROW(_2)`. Deleting a row that is still referenced is not
+ * matched.
  */
-export async function guardUniqueViolation<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+export function isForeignKeyViolation(error: unknown): boolean {
+	for (const current of errorChain(error)) {
+		if (matchesForeignKeyViolation(current)) return true;
+	}
+	return false;
+}
+
+/** What could be worked out about a unique violation, see {@link describeUniqueViolation}. */
+export interface UniqueViolationDetails extends ConstraintDetails {
+	/** True when the violated constraint is the primary key, i.e. the id is already in use. */
+	primaryKey: boolean;
+}
+
+/**
+ * Works out which constraint a unique violation hit, from what the database
+ * reports:
+ *
+ * - PostgreSQL: the `constraint` name and the `Key (a, b)=(...)` detail.
+ * - SQLite: the `table.column` list in `UNIQUE constraint failed: ...`.
+ * - MySQL: the key name in `Duplicate entry '...' for key 'name'`.
+ *
+ * Column names are translated to attribute names with `columns`. Anything the
+ * database does not report is left out.
+ *
+ * @param error - The error thrown by the database, or an error wrapping it.
+ * @param columns - The columns of the users table, keyed by attribute name.
+ */
+export function describeUniqueViolation(error: unknown, columns: Record<string, Column>): UniqueViolationDetails {
+	const attributeOf = (columnName: string): string => Object.entries(columns).find(([, column]) => column.name === columnName)?.[0] ?? columnName;
+	const details: UniqueViolationDetails = { primaryKey: false };
+
+	for (const current of errorChain(error)) {
+		if (!matchesUniqueViolation(current)) continue;
+		const { code, extendedCode, constraint, constraint_name, detail } = current as DriverErrorFields & {
+			constraint?: unknown;
+			constraint_name?: unknown;
+			detail?: unknown;
+		};
+
+		const constraintName = [constraint, constraint_name].find((value): value is string => typeof value === "string" && value.length > 0);
+		if (constraintName) details.constraint = constraintName;
+
+		// PostgreSQL: `Key (tenant, code)=(t1, c1) already exists.`
+		const pgKey = typeof detail === "string" ? /^Key \((.+?)\)=\(/.exec(detail)?.[1] : undefined;
+		// SQLite: `UNIQUE constraint failed: users.tenant, users.code`
+		const sqliteKey = /UNIQUE constraint failed: (.+)$/.exec(current.message)?.[1];
+		const fieldList = pgKey ?? sqliteKey;
+		if (fieldList) {
+			details.fields = fieldList.split(",").map((name) => attributeOf(name.trim().split(".").pop() ?? name.trim()));
+		}
+
+		// MySQL: `Duplicate entry 'a@b.c' for key 'users.email'`
+		const mysqlKey = /for key '([^']+)'/.exec(current.message)?.[1];
+		if (mysqlKey) {
+			details.constraint = mysqlKey;
+			if (/(^|\.)PRIMARY$/.test(mysqlKey)) details.primaryKey = true;
+		}
+
+		if (SQLITE_PRIMARYKEY_CODES.has(code as string | number) || SQLITE_PRIMARYKEY_CODES.has(extendedCode as string | number)) {
+			details.primaryKey = true;
+		}
+		const primaryColumns = Object.entries(columns).filter(([, column]) => column.primary);
+		const { fields } = details;
+		if (
+			fields &&
+			fields.length > 0 &&
+			fields.length === primaryColumns.length &&
+			fields.every((field) => primaryColumns.some(([key]) => key === field))
+		) {
+			details.primaryKey = true;
+		}
+		break;
+	}
+	return details;
+}
+
+/**
+ * Runs a user write and awaits it and converts a unique constraint violation into an
+ * {@link AdapterError}, keeping the database error as its `cause`:
+ *
+ * - `ID_COLLISION` when the primary key collided (the id is already in use);
+ * - `UNIQUE_VIOLATION` otherwise, with the `fields` / `constraint` the database reports.
+ *
+ * Any other error propagates unchanged.
+ */
+export async function guardUniqueViolation<T>(userTable: Table, operation: () => PromiseLike<T> | T): Promise<T> {
 	try {
 		return await operation();
 	} catch (error) {
 		if (isUniqueViolation(error)) {
-			throw new AdapterError("UNIQUE_VIOLATION", "DrizzleAdapter: a unique constraint of the users table was violated", { cause: error });
+			const { primaryKey, fields, constraint } = describeUniqueViolation(error, getColumns(userTable) as Record<string, Column>);
+			if (primaryKey) {
+				throw new AdapterError("ID_COLLISION", "DrizzleAdapter: the user id is already in use", { cause: error });
+			}
+			throw new AdapterError("UNIQUE_VIOLATION", "DrizzleAdapter: a unique constraint of the users table was violated", {
+				cause: error,
+				...(fields && { fields }),
+				...(constraint && { constraint }),
+			});
 		}
 		throw error;
 	}
+}
+
+/**
+ * Runs a session insert and converts a foreign key violation (the user does
+ * not exist) into an {@link AdapterError} with code `FOREIGN_KEY_VIOLATION`,
+ * keeping the database error as its `cause`. Any other error propagates unchanged.
+ */
+export async function guardForeignKeyViolation<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+	try {
+		return await operation();
+	} catch (error) {
+		if (isForeignKeyViolation(error)) {
+			throw new AdapterError("FOREIGN_KEY_VIOLATION", "DrizzleAdapter: the session's user does not exist", { cause: error });
+		}
+		throw error;
+	}
+}
+
+/** The `WHERE` condition matching expired sessions: last verified at or before `inactiveBefore`. */
+export function expiredSessionsCondition(sessionTable: Table & { lastVerifiedAt: Column }, options: DeleteExpiredSessionsOptions): SQL {
+	return lte(sessionTable.lastVerifiedAt, options.inactiveBefore);
 }
 
 /** The error thrown when an inserted row cannot be read back. */

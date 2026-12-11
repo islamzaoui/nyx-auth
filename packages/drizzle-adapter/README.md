@@ -81,19 +81,34 @@ const nyx = new Nyx({
 });
 ```
 
-### Constructor
+### Unique keys
 
-The static factory methods are the recommended approach, but you can also use the constructor directly:
+`nyx.user.getBy` (and `nyx.user.raw.getBy`) look a user up by a unique attribute.
+The adapter finds those in your table definition when it is created: columns with
+`.unique()`, and single-column unique indexes and unique constraints. Any other
+key throws an `AdapterError` with code `INVALID_UNIQUE_KEY` instead of matching
+several rows.
+
+Drizzle's column types do not record uniqueness, so by default the compiler
+cannot tell which attributes are unique and `getBy` type-checks any attribute.
+To get that checked at compile time too, pass `uniqueKeys`:
 
 ```ts
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email", "username"] });
 
-const adapter = new DrizzleAdapter({
-    dialect: "sqlite", // "sqlite" | "postgres" | "mysql"
-    db,
-    tables: { sessions, users },
-});
+nyx.user.getBy("email", email); // ok, the value is typed from the column
+nyx.user.getBy("nickname", name); // compile error: not a declared unique key
 ```
+
+Only the listed keys are then accepted, by the types and at runtime. Each one is
+checked against the table definition when the adapter is created, so a key that
+is not a unique, non-primary column throws an `AdapterError` with code
+`INVALID_OPTIONS`; the list cannot drift from the database.
+
+### Factories
+
+`DrizzleAdapter.sqlite`, `.postgres` and `.mysql` return a plain `Adapter` from
+`@nyx-auth/core`. There is no adapter class to construct.
 
 The session and user tables must have **distinct names** — the adapter joins them
 in a single query and looks up the result by table name, so same-named tables
@@ -116,7 +131,7 @@ When a database operation fails, the adapter throws. The error is passed through
 
 `findUserByUniqueAttribute(key, value)` (behind `nyx.user.getBy`) throws an `AdapterError` with code `INVALID_UNIQUE_KEY` for a key that is not a unique, non-primary column of the users table. This includes the primary key and columns that are only part of a composite unique key. If an inserted row cannot be read back, the adapter throws an `AdapterError` with code `INSERT_NOT_RETURNED`. Constructing the adapter with same-named session and user tables, a non-binary `secretHash` column, or a `createdAt`/`lastVerifiedAt` column that does not map to a `Date` throws an `AdapterError` with code `INVALID_OPTIONS`.
 
-Inserting or updating a user into a taken unique value throws an `AdapterError` with code `UNIQUE_VIOLATION`. The adapter recognizes the error shapes of bun:sqlite, better-sqlite3, libsql, Cloudflare D1, pg, postgres.js and mysql2 (by `code`, `extendedCode`, `errno`, and as a last resort the message), including errors wrapped in a `cause` chain.
+Inserting or updating a user into a taken unique value throws an `AdapterError` with code `UNIQUE_VIOLATION`, with `fields` (the attributes that collided, PostgreSQL and SQLite) and `constraint` (the key name, PostgreSQL and MySQL) when the database reports them. Inserting a user with an id that is already in use throws `ID_COLLISION` instead, and inserting a session for a user that does not exist (when the foreign key is enforced) throws `FOREIGN_KEY_VIOLATION`. The adapter recognizes the error shapes of bun:sqlite, better-sqlite3, libsql, Cloudflare D1, pg, postgres.js and mysql2 (by `code`, `extendedCode`, `errno`, and as a last resort the message), including errors wrapped in a `cause` chain.
 
 Unique lookups use the database's own comparison rules. MySQL's default collations are case-insensitive, so `getBy("username", "Alice")` also matches `alice` there, while PostgreSQL and SQLite compare case-sensitively. Normalize values (for example, lowercase usernames) before storing and looking them up if you need the same behavior everywhere.
 

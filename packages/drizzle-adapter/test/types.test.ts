@@ -7,7 +7,7 @@ import { DrizzleAdapter } from "../src";
 
 const users = sqliteTable("users", {
 	id: text("id").primaryKey(),
-	email: text("email").notNull(),
+	email: text("email").notNull().unique(),
 	nickname: text("nickname"),
 	role: text("role").notNull().default("member"),
 });
@@ -22,7 +22,7 @@ const sessions = sqliteTable("sessions", {
 	userAgent: text("user_agent").notNull(),
 });
 
-const adapter = DrizzleAdapter.sqlite({ db: drizzle({ client: new Database(":memory:") }), tables: { sessions, users } });
+const adapter = DrizzleAdapter.sqlite({ db: drizzle({ client: new Database(":memory:") }), tables: { sessions, users }, uniqueKeys: ["email"] });
 
 const nyx = new Nyx({
 	adapter,
@@ -86,6 +86,17 @@ describe("type inference", () => {
 		expectTypeOf<Parameters<typeof nyx.session.updateAttributes>[2]>().toEqualTypeOf<Partial<{ ipAddress: string | null; userAgent: string }>>();
 	});
 
+	test("getBy only accepts the declared unique keys, with their value type", () => {
+		expectTypeOf<Parameters<typeof nyx.user.getBy>[0]>().toEqualTypeOf<"email">();
+		expectTypeOf<InferUserAttributes<typeof adapter>["unique"]>().toEqualTypeOf<"email">();
+		expectTypeOf<Parameters<typeof adapter.findUserByUniqueAttribute>[0]>().toEqualTypeOf<"email">();
+	});
+
+	test("without uniqueKeys any attribute type-checks, and the runtime infers the unique ones from the schema", () => {
+		const inferred = DrizzleAdapter.sqlite({ db: drizzle({ client: new Database(":memory:") }), tables: { sessions, users } });
+		expectTypeOf<InferUserAttributes<typeof inferred>["unique"]>().toEqualTypeOf<"email" | "nickname" | "role">();
+	});
+
 	test("wrong shapes are rejected", () => {
 		// The calls are only type-checked, they are never run.
 		const wrongShapes = () => {
@@ -101,6 +112,20 @@ describe("type inference", () => {
 			void nyx.user.updateAttributes("id", { email: 1 });
 			// @ts-expect-error `email` must be looked up by a string
 			void nyx.user.getBy("email", 1);
+			// @ts-expect-error `nickname` is not a declared unique key
+			void nyx.user.getBy("nickname", "x");
+			// @ts-expect-error `role` is not a declared unique key
+			void nyx.user.raw.getBy("role", "member");
+			// @ts-expect-error the primary key is not an attribute
+			void nyx.user.getBy("id", "x");
+			// @ts-expect-error `userAgent` is required
+			void nyx.session.create("id");
+			// @ts-expect-error `lastVerifiedAt` is not a session attribute
+			void nyx.session.updateAttributes("id", "sid", { lastVerifiedAt: new Date() });
+			// @ts-expect-error unknown keys are not accepted
+			void DrizzleAdapter.sqlite({ db: drizzle({ client: new Database(":memory:") }), tables: { sessions, users }, uniqueKeys: ["nope"] });
+			// @ts-expect-error the primary key cannot be declared unique
+			void DrizzleAdapter.sqlite({ db: drizzle({ client: new Database(":memory:") }), tables: { sessions, users }, uniqueKeys: ["id"] });
 		};
 		void wrongShapes;
 	});

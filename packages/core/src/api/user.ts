@@ -9,8 +9,17 @@ type UniqueValue<U extends Attributes, K extends UserUniqueKey<U>> = U["select"]
 
 /** Maps an adapter's `UNIQUE_VIOLATION` {@link AdapterError} to a {@link NyxError}; rethrows anything else. */
 function rethrowUniqueViolation(error: unknown): never {
-	if (error instanceof AdapterError && error.code === "UNIQUE_VIOLATION") {
-		throw new NyxError("UNIQUE_VIOLATION", "A user with one of these unique attributes already exists", { cause: error });
+	if (AdapterError.is(error)) {
+		if (error.code === "UNIQUE_VIOLATION") {
+			throw new NyxError("UNIQUE_VIOLATION", "A user with one of these unique attributes already exists", {
+				cause: error,
+				...(error.fields && { fields: error.fields }),
+				...(error.constraint && { constraint: error.constraint }),
+			});
+		}
+		if (error.code === "ID_COLLISION") {
+			throw new NyxError("ID_COLLISION", "The generated user id is already in use, retry with a new id", { cause: error });
+		}
 	}
 	throw error;
 }
@@ -70,6 +79,8 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * @param attributes - User attributes to store.
 	 * @returns The created user (with `mapUserAttributes` applied).
 	 * @throws {NyxError} with code `UNIQUE_VIOLATION` if a unique attribute, such as a username, is already taken.
+	 * `fields` and `constraint` say which one, when the database reports it.
+	 * @throws {NyxError} with code `ID_COLLISION` if `createId` returned an id that is already in use. Retry.
 	 * @throws The adapter's error if the adapter fails to store the user.
 	 */
 	async create(attributes: U["insert"]): Promise<User<UserAttrs>> {
@@ -153,10 +164,13 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * @param id - The id of the user to update.
 	 * @param attributes - The attributes to update. The reserved `id` column
 	 * is ignored.
+	 * @returns `true` if the user was updated, `false` if no user matched or
+	 * there was nothing to write.
+	 * @throws {NyxError} with code `UNIQUE_VIOLATION` if a unique attribute is already taken.
 	 * @throws The adapter's error if the adapter fails to update the user.
 	 */
-	async updateAttributes(id: string, attributes: Partial<U["select"]>): Promise<void> {
-		await this.adapter
+	async updateAttributes(id: string, attributes: Partial<U["select"]>): Promise<boolean> {
+		return this.adapter
 			.updateUserById(id, {
 				attributes: stripUserReservedAttributes(attributes),
 			})
@@ -173,12 +187,14 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * statements is not left behind as an orphan.
 	 *
 	 * @param id - The id of the user to delete.
+	 * @returns `true` if the user was deleted, `false` if no user matched.
 	 * @throws The adapter's error if the adapter fails to delete the sessions or the user.
 	 */
-	async delete(id: string): Promise<void> {
+	async delete(id: string): Promise<boolean> {
 		await this.adapter.deleteSessionsByUserId(id);
-		await this.adapter.deleteUserById(id);
+		const deleted = await this.adapter.deleteUserById(id);
 		await this.adapter.deleteSessionsByUserId(id);
+		return deleted;
 	}
 }
 

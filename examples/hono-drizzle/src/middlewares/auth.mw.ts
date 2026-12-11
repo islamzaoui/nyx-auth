@@ -1,5 +1,5 @@
 import { nyx } from "@/lib/auth/nyx";
-import { clearSessionCookie, isSameOrigin, readSessionCookie } from "@/lib/cookie";
+import { clearSessionCookie, isSameOrigin, readSessionCookie, setSessionCookie } from "@/lib/cookie";
 import { baseFactory } from "@/lib/factory";
 import { fail } from "@/lib/response";
 import { toAuthSession } from "@/lib/utils";
@@ -32,6 +32,10 @@ export const auth = baseFactory.createMiddleware(async (c, next) => {
 	const result = await nyx.session.validateToken(token);
 	if (result) {
 		c.set("session", toAuthSession(result.session, result.user));
+		// The session was just refreshed, so extend the cookie as well.
+		if (cookie && result.fresh) {
+			setSessionCookie(c, cookie);
+		}
 	} else if (cookie) {
 		// The cookie holds an invalid or expired token, so drop it.
 		clearSessionCookie(c);

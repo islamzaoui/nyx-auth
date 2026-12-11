@@ -159,7 +159,7 @@ describe("nyx.user.updateAttributes", () => {
 		const nyx = createNyx(adapter);
 
 		const result = await nyx.user.updateAttributes("user-1", { email: "new@b.c", id: "spoofed" });
-		expect(result).toBeUndefined();
+		expect(result).toBe(true);
 
 		const stored = adapter.users.get("user-1");
 		expect(stored).toBeDefined();
@@ -185,7 +185,7 @@ describe("nyx.user.delete", () => {
 		const nyx = createNyx(adapter);
 
 		const result = await nyx.user.delete("user-1");
-		expect(result).toBeUndefined();
+		expect(result).toBe(true);
 		expect(adapter.users.has("user-1")).toBe(false);
 		expect(adapter.sessions.size).toBe(0);
 	});
@@ -197,7 +197,7 @@ describe("nyx.user.delete", () => {
 		const deleteUserById = adapter.deleteUserById.bind(adapter);
 		adapter.deleteUserById = async (userId) => {
 			await seedSession(adapter, "late-session", userId);
-			await deleteUserById(userId);
+			return deleteUserById(userId);
 		};
 
 		await nyx.user.delete("user-1");

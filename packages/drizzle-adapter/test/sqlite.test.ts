@@ -41,7 +41,7 @@ runAdapterConformance("sqlite", async () => {
 	});
 
 	return {
-		adapter: DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions, users } }),
+		adapter: DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions, users }, uniqueKeys: ["email"] }),
 		countSessions: async () => (sqlite.query("SELECT COUNT(*) AS count FROM sessions").get() as { count: number }).count,
 	};
 });
@@ -90,7 +90,7 @@ function createUniqueKeyAdapter() {
 		last_verified_at INTEGER NOT NULL
 	)`);
 
-	return DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions, users } });
+	return DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions, users }, uniqueKeys: ["email", "username"] });
 }
 
 describe("DrizzleAdapter unique attribute detection", () => {
@@ -117,6 +117,7 @@ describe("DrizzleAdapter unique attribute detection", () => {
 		const adapter = createUniqueKeyAdapter();
 		await adapter.insertUser(seed);
 
+		// @ts-expect-error "nickname" is not a declared unique key, the runtime rejects it as well
 		await expect(adapter.findUserByUniqueAttribute("nickname", "al")).rejects.toBeInstanceOf(AdapterError);
 	});
 
@@ -124,7 +125,9 @@ describe("DrizzleAdapter unique attribute detection", () => {
 		const adapter = createUniqueKeyAdapter();
 		await adapter.insertUser(seed);
 
+		// @ts-expect-error "code" is not a declared unique key
 		await expect(adapter.findUserByUniqueAttribute("code", "c1")).rejects.toBeInstanceOf(AdapterError);
+		// @ts-expect-error "tenant" is not a declared unique key
 		await expect(adapter.findUserByUniqueAttribute("tenant", "t1")).rejects.toBeInstanceOf(AdapterError);
 	});
 
@@ -134,6 +137,57 @@ describe("DrizzleAdapter unique attribute detection", () => {
 
 		// @ts-expect-error the primary key is not an attribute, so the types already reject it
 		await expect(adapter.findUserByUniqueAttribute("id", "user-1")).rejects.toBeInstanceOf(AdapterError);
+	});
+});
+
+describe("DrizzleAdapter uniqueKeys", () => {
+	function tables() {
+		const users = sqliteTable("users", {
+			id: text("id").primaryKey(),
+			email: text("email").notNull().unique(),
+			username: text("username").notNull().unique(),
+			nickname: text("nickname"),
+		});
+		const sessions = sqliteTable("sessions", {
+			id: text("id").primaryKey(),
+			userId: text("user_id").notNull(),
+			secretHash: blob("secret_hash", { mode: "buffer" }).notNull(),
+			createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+			lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
+		});
+		return { users, sessions, db: drizzle({ client: new Database(":memory:") }) };
+	}
+
+	test("rejects a declared key that is not unique in the schema", () => {
+		const { users, sessions, db } = tables();
+		const create = () => DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email", "nickname"] });
+		expect(create).toThrow(/uniqueKeys "nickname"/);
+		try {
+			create();
+		} catch (error) {
+			expect((error as AdapterError).code).toBe("INVALID_OPTIONS");
+		}
+	});
+
+	test("infers the unique columns from the table definition when uniqueKeys is omitted", async () => {
+		const { users, sessions, db } = tables();
+		db.$client.run("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, username TEXT NOT NULL UNIQUE, nickname TEXT)");
+		const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", username: "alice" } });
+
+		expect((await adapter.findUserByUniqueAttribute("email", "a@b.c"))?.id).toBe("user-1");
+		expect((await adapter.findUserByUniqueAttribute("username", "alice"))?.id).toBe("user-1");
+		const error = await adapter.findUserByUniqueAttribute("nickname", "x").catch((e: unknown) => e);
+		expect((error as AdapterError).code).toBe("INVALID_UNIQUE_KEY");
+	});
+
+	test("rejects a lookup by a unique column that was not declared", async () => {
+		const { users, sessions, db } = tables();
+		const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email"] });
+
+		// @ts-expect-error "username" is unique in the schema but not declared in uniqueKeys
+		const error = await adapter.findUserByUniqueAttribute("username", "x").catch((e: unknown) => e);
+		expect((error as AdapterError).code).toBe("INVALID_UNIQUE_KEY");
 	});
 });
 
@@ -149,7 +203,7 @@ describe("DrizzleAdapter sqlite", () => {
 		});
 		const db = drizzle({ client: new Database(":memory:") });
 
-		const create = () => DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
+		const create = () => DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: [] });
 		expect(create).toThrow(AdapterError);
 		expect(create).toThrow(/must have distinct names/);
 		try {
@@ -182,7 +236,7 @@ describe("DrizzleAdapter sqlite", () => {
 			lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
 		});
 
-		const adapter = DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions: orphanSessions, users } });
+		const adapter = DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions: orphanSessions, users }, uniqueKeys: [] });
 		await adapter.insertSession({
 			id: "orphan",
 			userId: "missing-user",
@@ -208,7 +262,7 @@ describe("DrizzleAdapter sqlite", () => {
 		});
 		const db = drizzle({ client: new Database(":memory:") });
 
-		const create = () => new DrizzleAdapter({ dialect: "sqlite", db, tables: { sessions: badSessions as never, users: users as never } } as never);
+		const create = () => DrizzleAdapter.sqlite({ db, tables: { sessions: badSessions as never, users }, uniqueKeys: [] });
 		expect(create).toThrow(AdapterError);
 		expect(create).toThrow(/"secretHash" must be a binary column/);
 		expect(create).toThrow(/"createdAt" must map to a Date/);

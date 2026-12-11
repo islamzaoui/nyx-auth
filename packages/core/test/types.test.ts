@@ -16,7 +16,9 @@ const nyx = new Nyx({
 describe("type inference", () => {
 	test("InferSessionAttributes and InferUserAttributes read the adapter", () => {
 		expectTypeOf<InferSessionAttributes<typeof adapter>>().toEqualTypeOf<SessionAttrs>();
-		expectTypeOf<InferUserAttributes<typeof adapter>>().toEqualTypeOf<UserAttrs>();
+		expectTypeOf<InferUserAttributes<typeof adapter>>().toEqualTypeOf<
+			Attributes<UserAttrs["select"], UserAttrs["insert"], "email" | "passwordHash">
+		>();
 	});
 
 	test("mappers receive the selected attributes", () => {
@@ -48,5 +50,24 @@ describe("type inference", () => {
 		expectTypeOf<typeof nyx.session.$infer>().not.toHaveProperty("secret");
 		expectTypeOf<typeof nyx.user.$infer>().toEqualTypeOf<{ id: string } & { email: string }>();
 		expectTypeOf<typeof nyx.user.$infer>().not.toHaveProperty("passwordHash");
+	});
+});
+
+describe("optional configuration", () => {
+	test("mappers are optional and expose nothing when omitted", () => {
+		const plain = new Nyx({ adapter });
+		expectTypeOf<typeof plain.session.$infer>().not.toHaveProperty("ipAddress");
+		expectTypeOf<typeof plain.user.$infer>().toEqualTypeOf<{ id: string } & Record<never, never>>();
+	});
+
+	test("session.create only requires attributes when the insert type has required keys", () => {
+		type OptionalSession = Attributes<{ ipAddress: string | null }, { ipAddress?: string | null }>;
+		const optional = new Nyx({ adapter: {} as Adapter<OptionalSession, UserAttrs> });
+		expectTypeOf(optional.session.create).parameters.toEqualTypeOf<[userId: string, attributes?: { ipAddress?: string | null }]>();
+		expectTypeOf(nyx.session.create).parameters.toEqualTypeOf<[userId: string, attributes: { ipAddress?: string | null; secret: string }]>();
+	});
+
+	test("validateToken accepts null and undefined", () => {
+		expectTypeOf(nyx.session.validateToken).parameters.toEqualTypeOf<[token: string | null | undefined]>();
 	});
 });

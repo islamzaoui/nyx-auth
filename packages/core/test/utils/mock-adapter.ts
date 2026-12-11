@@ -1,5 +1,13 @@
 import { expect } from "bun:test";
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser, Nyx } from "../../src";
+import {
+	type Adapter,
+	AdapterError,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseUser,
+	type DeleteExpiredSessionsOptions,
+	type Nyx,
+} from "../../src";
 
 export type Attrs = Record<string, unknown>;
 export type SessionAttrs = { ipAddress: unknown };
@@ -29,12 +37,17 @@ type AdapterOperation =
 	| "findUserByUniqueAttribute"
 	| "updateUserById"
 	| "deleteUserById"
+	| "findSessionById"
 	| "findSessionWithUserById";
 
 export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttributes> {
 	sessions = new Map<string, DatabaseSession<Attrs>>();
 	users = new Map<string, DatabaseUser<Attrs>>();
 	calls: AdapterOperation[] = [];
+	/** Last options passed to `deleteExpiredSessions`. */
+	lastDeleteExpiredOptions?: DeleteExpiredSessionsOptions;
+	/** Like a database foreign key: inserting a session of an unknown user throws. */
+	enforceForeignKeys = false;
 	private failures = new Set<AdapterOperation>();
 
 	constructor(options?: { sessions?: DatabaseSession<Attrs>[]; users?: DatabaseUser<Attrs>[] }) {
@@ -59,6 +72,9 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 
 	async insertSession(session: DatabaseSession<Attrs>): Promise<DatabaseSession<Attrs>> {
 		this.guard("insertSession");
+		if (this.enforceForeignKeys && !this.users.has(session.userId)) {
+			throw new AdapterError("FOREIGN_KEY_VIOLATION", "mock: user does not exist");
+		}
 		this.sessions.set(session.id, { ...session, attributes: { ...session.attributes } });
 		return session;
 	}
@@ -88,11 +104,11 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return this.sessions.delete(sessionId);
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
+	async deleteSessionsByUserId(userId: string, options?: { exceptSessionId?: string }): Promise<boolean> {
 		this.guard("deleteSessionsByUserId");
 		let deleted = false;
 		for (const [id, session] of this.sessions) {
-			if (session.userId === userId) {
+			if (session.userId === userId && id !== options?.exceptSessionId) {
 				this.sessions.delete(id);
 				deleted = true;
 			}
@@ -100,11 +116,13 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return deleted;
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
+	async deleteExpiredSessions(options: DeleteExpiredSessionsOptions): Promise<number> {
 		this.guard("deleteExpiredSessions");
+		this.lastDeleteExpiredOptions = options;
 		let count = 0;
 		for (const [id, session] of this.sessions) {
-			if (session.lastVerifiedAt.getTime() <= olderThan.getTime()) {
+			if (options.limit !== undefined && count >= options.limit) break;
+			if (session.lastVerifiedAt.getTime() <= options.inactiveBefore.getTime()) {
 				this.sessions.delete(id);
 				count++;
 			}
@@ -137,22 +155,27 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return null;
 	}
 
-	async updateUserById(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<void> {
+	async updateUserById(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<boolean> {
 		this.guard("updateUserById");
 		const existing = this.users.get(userId);
-		if (existing) {
-			const { attributes: patchAttributes, ...patchBase } = user;
-			this.users.set(userId, {
-				...existing,
-				...patchBase,
-				attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
-			});
-		}
+		if (!existing) return false;
+		const { attributes: patchAttributes, ...patchBase } = user;
+		this.users.set(userId, {
+			...existing,
+			...patchBase,
+			attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
+		});
+		return true;
 	}
 
-	async deleteUserById(userId: string): Promise<void> {
+	async deleteUserById(userId: string): Promise<boolean> {
 		this.guard("deleteUserById");
-		this.users.delete(userId);
+		return this.users.delete(userId);
+	}
+
+	async findSessionById(sessionId: string): Promise<DatabaseSession<Attrs> | null> {
+		this.guard("findSessionById");
+		return this.sessions.get(sessionId) ?? null;
 	}
 
 	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<Attrs>; user: DatabaseUser<Attrs> } | null> {

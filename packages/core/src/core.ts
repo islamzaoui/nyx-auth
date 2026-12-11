@@ -8,17 +8,17 @@ import { TimeSpan } from "./time-span";
  * Configuration options for the {@link Nyx} instance.
  *
  * @typeParam TAdapter - The adapter type. Session and user attribute types are inferred from it.
- * @typeParam SessionAttrs - Attributes exposed to the application via `session.mapSessionAttributes`. Inferred from its return type.
- * @typeParam UserAttrs - Attributes exposed to the application via `user.mapUserAttributes`. Inferred from its return type.
+ * @typeParam SessionAttrs - Attributes exposed to the application via `session.mapSessionAttributes`. Inferred from its return type; none when the mapper is omitted.
+ * @typeParam UserAttrs - Attributes exposed to the application via `user.mapUserAttributes`. Inferred from its return type; none when the mapper is omitted.
  */
 export interface NyxOptions<
 	TAdapter extends AnyAdapter = Adapter,
-	SessionAttrs extends object = InferSessionAttributes<TAdapter>["select"],
-	UserAttrs extends object = InferUserAttributes<TAdapter>["select"],
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
 > {
 	/** The database adapter used to persist sessions and users. */
 	adapter: TAdapter;
-	session: {
+	session?: {
 		/**
 		 * How long a session stays valid after its last verified activity.
 		 *
@@ -37,12 +37,19 @@ export interface NyxOptions<
 		 *
 		 * Use this to strip sensitive columns (e.g. IP address, device name)
 		 * from the values returned by {@link SessionAPI#validateToken}.
+		 *
+		 * @defaultValue `() => ({})`, which exposes no attributes
 		 */
-		mapSessionAttributes: (databaseSessionAttributes: InferSessionAttributes<TAdapter>["select"]) => SessionAttrs;
+		mapSessionAttributes?: (databaseSessionAttributes: InferSessionAttributes<TAdapter>["select"]) => SessionAttrs;
 	};
-	user: {
+	user?: {
 		/**
 		 * Generates the id for new users.
+		 *
+		 * `crypto.randomUUID()` is a random UUIDv4. Time-ordered ids such as
+		 * UUIDv7 (`Bun.randomUUIDv7()`, or the `uuidv7` package) keep new rows
+		 * together in a B-tree primary key index and are worth considering for
+		 * large user tables.
 		 *
 		 * @defaultValue `() => crypto.randomUUID()`
 		 */
@@ -53,8 +60,10 @@ export interface NyxOptions<
 		 *
 		 * Use this to strip sensitive columns (e.g. password hash) from the
 		 * values returned by the user API.
+		 *
+		 * @defaultValue `() => ({})`, which exposes no attributes
 		 */
-		mapUserAttributes: (databaseUserAttributes: InferUserAttributes<TAdapter>["select"]) => UserAttrs;
+		mapUserAttributes?: (databaseUserAttributes: InferUserAttributes<TAdapter>["select"]) => UserAttrs;
 	};
 }
 
@@ -69,7 +78,7 @@ export interface NyxOptions<
  * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
  *
  * export const nyx = new Nyx({
- * 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+ * 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email"] }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,
@@ -82,11 +91,14 @@ export interface NyxOptions<
  * 	},
  * });
  * ```
+ *
+ * Both mappers are optional. Without them no session or user attributes are
+ * exposed, which is the safe default.
  */
 export class Nyx<
 	TAdapter extends AnyAdapter = Adapter,
-	SessionAttrs extends object = InferSessionAttributes<TAdapter>["select"],
-	UserAttrs extends object = InferUserAttributes<TAdapter>["select"],
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
 > {
 	/**
 	 * The session API. Create, validate, invalidate and update sessions.
@@ -109,8 +121,8 @@ export class Nyx<
 	 * @throws {NyxError} with code `INVALID_OPTIONS` if `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
 	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs>) {
-		const inactivityTimeout = options.session.inactivityTimeout ?? new TimeSpan(10, "d");
-		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
+		const inactivityTimeout = options.session?.inactivityTimeout ?? new TimeSpan(10, "d");
+		const activityCheckInterval = options.session?.activityCheckInterval ?? new TimeSpan(1, "h");
 
 		if (inactivityTimeout.milliseconds() <= 0) {
 			throw new NyxError("INVALID_OPTIONS", "Nyx: session.inactivityTimeout must be greater than zero");
@@ -122,15 +134,12 @@ export class Nyx<
 			throw new NyxError("INVALID_OPTIONS", "Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
 		}
 
-		const createId = options.user.createId ?? (() => crypto.randomUUID());
+		const createId = options.user?.createId ?? (() => crypto.randomUUID());
+		// Exposes nothing by default, so a forgotten mapper can never leak a column such as a password hash.
+		const mapSessionAttributes = options.session?.mapSessionAttributes ?? (() => ({}) as SessionAttrs);
+		const mapUserAttributes = options.user?.mapUserAttributes ?? (() => ({}) as UserAttrs);
 
-		this.session = new SessionAPI(
-			options.adapter,
-			inactivityTimeout,
-			activityCheckInterval,
-			options.session.mapSessionAttributes,
-			options.user.mapUserAttributes
-		);
-		this.user = new UserAPI(options.adapter, createId, options.user.mapUserAttributes);
+		this.session = new SessionAPI(options.adapter, { inactivityTimeout, activityCheckInterval }, mapSessionAttributes, mapUserAttributes);
+		this.user = new UserAPI(options.adapter, createId, mapUserAttributes);
 	}
 }

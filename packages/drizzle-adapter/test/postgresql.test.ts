@@ -65,7 +65,7 @@ async function freshClient(): Promise<PGlite> {
 runAdapterConformance("postgres", async () => {
 	const client = await freshClient();
 	return {
-		adapter: DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users } }),
+		adapter: DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users }, uniqueKeys: ["email"] }),
 		countSessions: async () => {
 			const { rows } = await client.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM sessions");
 			return rows[0]?.count ?? 0;
@@ -89,7 +89,7 @@ describe("DrizzleAdapter postgres unique attribute detection", () => {
 
 	async function createAdapter() {
 		const client = await freshClient();
-		const adapter = DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users: uniqueUsers } });
+		const adapter = DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users: uniqueUsers }, uniqueKeys: ["email", "username"] });
 		await adapter.insertUser({
 			id: "user-1",
 			attributes: { username: "alice", email: "a@b.c", nickname: "al", tenant: "t1", code: "c1" },
@@ -114,6 +114,7 @@ describe("DrizzleAdapter postgres unique attribute detection", () => {
 		const adapter = await createAdapter();
 
 		for (const key of ["nickname", "tenant", "code"] as const) {
+			// @ts-expect-error the types only accept declared unique keys; this checks the runtime guard too
 			await expect(adapter.findUserByUniqueAttribute(key, "x")).rejects.toBeInstanceOf(AdapterError);
 		}
 	});
