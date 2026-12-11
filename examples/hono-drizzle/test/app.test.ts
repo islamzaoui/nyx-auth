@@ -17,8 +17,8 @@ const bearer = (token: string) => ({ headers: { Authorization: `Bearer ${token}`
 async function signup(username = uniqueUsername(), password = PASSWORD) {
 	const res = await client.auth.signup.$post({ json: { username, password } });
 	expect(res.status).toBe(201);
-	const body = await jsonOf<{ token: string; user: { id: string; username: string }; session: { id: string } }>(res);
-	return { username, token: body.token, user: body.user, session: body.session };
+	const body = await jsonOf<{ token: string; session: { id: string; user: { id: string; username: string } } }>(res);
+	return { username, token: body.token, user: body.session.user, session: body.session };
 }
 
 describe("index", () => {
@@ -42,7 +42,8 @@ describe("signup", () => {
 
 		expect(res.status).toBe(201);
 		const body = await res.json();
-		expect(body).toMatchObject({ code: "OK", user: { username } });
+		expect(body).toMatchObject({ code: "OK", session: { user: { username } } });
+		expect(body).not.toHaveProperty("user");
 		expect(body).toHaveProperty("token");
 		expect(JSON.stringify(body)).not.toContain("passwordHash");
 	});
@@ -83,7 +84,9 @@ describe("signin", () => {
 		const res = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
 
 		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject({ code: "OK", user: { username } });
+		const body = await res.json();
+		expect(body).toMatchObject({ code: "OK", session: { user: { username } } });
+		expect(body).not.toHaveProperty("user");
 	});
 
 	test("rejects a wrong password", async () => {
