@@ -1,10 +1,9 @@
 import type { Context } from "hono";
-import { getConnInfo } from "hono/bun";
 import type { AuthSession, Session, User } from "./auth/nyx";
 
 export function getSessionMeta(c: Context) {
 	const env = c.env;
-	const ipAddress = env && "server" in env ? (getConnInfo(c).remote.address ?? "unknown") : "unknown";
+	const ipAddress = env && "server" in env ? (env.server.requestIP(c.req.raw)?.address ?? "unknown") : "unknown";
 	return { ipAddress, userAgent: c.req.header("user-agent") ?? "unknown" };
 }
 
