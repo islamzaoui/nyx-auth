@@ -26,30 +26,30 @@ async function seedSession(adapter: MockAdapter, id: string, userId: string) {
 	});
 }
 
-describe("nyx.user.findUserByUniqueId", () => {
+describe("nyx.user.getBy", () => {
 	test("finds a user by a unique attribute and returns the mapped shape", async () => {
 		const adapter = new MockAdapter();
 		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
 		const nyx = createNyx(adapter);
 
-		const user = await nyx.user.findUserByUniqueId("email", "a@b.c");
+		const user = await nyx.user.getBy("email", "a@b.c");
 		expect(user).toEqual({ id: "user-1", email: "a@b.c" });
 	});
 
-	test("nyx.user.raw.findUserByUniqueId returns the stored attributes, including hidden ones", async () => {
+	test("nyx.user.raw.getBy returns the stored attributes, including hidden ones", async () => {
 		const adapter = new MockAdapter();
 		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
 		const nyx = createNyx(adapter);
 
-		const record = expectResult(await nyx.user.raw.findUserByUniqueId("email", "a@b.c"));
+		const record = expectResult(await nyx.user.raw.getBy("email", "a@b.c"));
 		expect(record).toEqual({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
 	});
 
-	test("nyx.user.raw.findUserByUniqueId returns null when no user matches", async () => {
+	test("nyx.user.raw.getBy returns null when no user matches", async () => {
 		const adapter = new MockAdapter();
 		const nyx = createNyx(adapter);
 
-		expect(await nyx.user.raw.findUserByUniqueId("email", "a@b.c")).toBeNull();
+		expect(await nyx.user.raw.getBy("email", "a@b.c")).toBeNull();
 	});
 
 	test("returns null when no user matches", async () => {
@@ -57,32 +57,32 @@ describe("nyx.user.findUserByUniqueId", () => {
 		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
 		const nyx = createNyx(adapter);
 
-		expect(await nyx.user.findUserByUniqueId("email", "missing@b.c")).toBeNull();
+		expect(await nyx.user.getBy("email", "missing@b.c")).toBeNull();
 	});
 
 	test("throws the adapter error on adapter failure", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("findUserByUniqueId");
+		adapter.fail("findUserByUniqueAttribute");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.findUserByUniqueId("email", "a@b.c")).rejects.toThrow("mock failure");
+		await expect(nyx.user.getBy("email", "a@b.c")).rejects.toThrow("mock failure");
 	});
 });
 
-describe("nyx.user.raw.findUserById", () => {
+describe("nyx.user.raw.get", () => {
 	test("returns the stored user with every attribute", async () => {
 		const adapter = new MockAdapter();
 		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
 		const nyx = createNyx(adapter);
 
-		expect(expectResult(await nyx.user.raw.findUserById("user-1"))).toEqual({
+		expect(expectResult(await nyx.user.raw.get("user-1"))).toEqual({
 			id: "user-1",
 			attributes: { email: "a@b.c", passwordHash: "secret" },
 		});
 	});
 
 	test("returns null for an unknown id", async () => {
-		expect(await createNyx(new MockAdapter()).user.raw.findUserById("missing")).toBeNull();
+		expect(await createNyx(new MockAdapter()).user.raw.get("missing")).toBeNull();
 	});
 });
 
@@ -169,7 +169,7 @@ describe("nyx.user.updateAttributes", () => {
 
 	test("throws the adapter error when the adapter fails", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("updateUserbyId");
+		adapter.fail("updateUserById");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.user.updateAttributes("user-1", { email: "new@b.c" })).rejects.toThrow("mock failure");

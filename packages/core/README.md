@@ -48,7 +48,7 @@ if (validated) {
 
 await nyx.session.invalidate(userId, sessionId); // false if the user has no such session
 await nyx.session.invalidateAll(userId); // false if the user had no sessions
-await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
+await nyx.session.updateAttributes(userId, sessionId, { ipAddress: "..." }); // false if the user has no such session
 ```
 
 ### User management
@@ -57,6 +57,7 @@ await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
 const user = await nyx.user.create({ email, passwordHash });
 
 const existingUser = await nyx.user.get(userId); // null if the user does not exist
+const byUsername = await nyx.user.getBy("username", username); // any unique attribute
 await nyx.user.updateAttributes(userId, { email: "new@example.com" });
 await nyx.user.delete(userId);
 ```
@@ -95,15 +96,15 @@ const span = new TimeSpan(7, "d");              // 7 days
 | ------------------------------------- | --------- |
 | `milliseconds()`                      | `number`  |
 | `seconds()`                           | `number`  |
-| `toDate()`                            | `Date`    |
 | `elapsedSince(from: Date, now: Date)` | `boolean` |
 
 ## Error handling
 
 Methods throw on failure, like any other async JavaScript code.
 
-- **Adapter errors** are thrown unchanged. If the database fails, the error your adapter threw reaches your code as-is.
+- **Database errors** are thrown unchanged. If the database fails, the error your adapter threw reaches your code as-is.
 - **Library errors** are thrown as a `NyxError`, with a `code` you can narrow on.
+- **Adapter errors** are thrown as an `AdapterError` for failures the adapter detects itself. Adapters never throw a `NyxError`.
 
 ```ts
 import { NyxError } from "@nyx-auth/core";
@@ -118,10 +119,20 @@ try {
 }
 ```
 
-| `code`               | Thrown when                                                              |
-| -------------------- | ------------------------------------------------------------------------ |
-| `INVALID_OPTIONS`    | `Nyx` is constructed with an invalid session timeout or check interval   |
-| `INVALID_TIME_SPAN`  | `TimeSpan` is created with a value that is not finite or overflows       |
+`NyxError` codes (thrown by nyx-auth itself):
+
+| `code`              | Thrown when                                                              |
+| ------------------- | ------------------------------------------------------------------------ |
+| `INVALID_OPTIONS`   | `Nyx` is constructed with an invalid session timeout or check interval   |
+| `INVALID_TIME_SPAN` | `TimeSpan` is created with a value that is not finite or overflows       |
+
+`AdapterError` codes (thrown by an adapter):
+
+| `code`                | Thrown when                                                              |
+| --------------------- | ------------------------------------------------------------------------ |
+| `INVALID_OPTIONS`     | the adapter is constructed with invalid options                          |
+| `INVALID_UNIQUE_KEY`  | `getBy` is called with an attribute that is not a unique column          |
+| `INSERT_NOT_RETURNED` | the adapter inserted a row but could not read it back                    |
 
 ## Custom adapters
 
@@ -140,20 +151,24 @@ import {
 
 Methods return the value described below, or `null`/`false`/`0` where the table says so. On failure they **throw**, and the error reaches the caller unchanged.
 
-| Method                                  | Returns                       |
-| --------------------------------------- | ----------------------------- |
-| `insertSession(session)`                | `DatabaseSession`             |
-| `updateSessionbyId(sessionId, session)` | `void`                        |
-| `deleteSessionById(userId, sessionId)`  | `boolean` (deleted?)          |
-| `deleteSessionsByUserId(userId)`        | `boolean` (deleted?)          |
-| `deleteExpiredSessions(olderThan)`      | `number` (deleted count)      |
-| `findSessionsByUserId(userId)`          | `DatabaseSession[]`           |
-| `insertUser(user)`                      | `DatabaseUser`                |
-| `findUserById(userId)`                  | `DatabaseUser` or `null`      |
-| `findUserByUniqueId(key, value)`        | `DatabaseUser` or `null`      |
-| `updateUserbyId(userId, user)`          | `void`                        |
-| `deleteUserById(userId)`                | `void`                        |
-| `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` |
+| Method                                           | Returns                       |
+| ------------------------------------------------ | ----------------------------- |
+| `insertSession(session)`                         | `DatabaseSession`             |
+| `updateSessionById(userId, sessionId, session)`  | `boolean` (updated?)          |
+| `deleteSessionById(userId, sessionId)`           | `boolean` (deleted?)          |
+| `deleteSessionsByUserId(userId)`                 | `boolean` (deleted?)          |
+| `deleteExpiredSessions(olderThan)`               | `number` (deleted count)      |
+| `findSessionsByUserId(userId)`                   | `DatabaseSession[]`           |
+| `insertUser(user)`                               | `DatabaseUser`                |
+| `findUserById(userId)`                           | `DatabaseUser` or `null`      |
+| `findUserByUniqueAttribute(key, value)`          | `DatabaseUser` or `null`      |
+| `updateUserById(userId, user)`                   | `void`                        |
+| `deleteUserById(userId)`                         | `void`                        |
+| `findSessionWithUserById(sessionId)`             | `{ session, user }` or `null` |
+
+`updateSessionById` and `deleteSessionById` must only touch a session that
+belongs to `userId`. `findUserByUniqueAttribute` must throw an `AdapterError` with
+code `INVALID_UNIQUE_KEY` for a key that is not a unique, non-primary column.
 
 ### Type reference
 
@@ -181,7 +196,7 @@ type Attributes<Select, Insert> = {
 };
 ```
 
-Throw an error from an adapter method when an operation fails. Do not return errors. The error is passed through to the application as-is, so do not put secrets in its message.
+Throw an error from an adapter method when an operation fails. Do not return errors. Database errors are passed through to the application as-is, so do not put secrets in their message. For a failure the adapter detects itself that is not a database failure, throw an `AdapterError` with one of its codes from [Error handling](#error-handling) — adapters must never throw a `NyxError`.
 
 ## API
 
@@ -196,30 +211,31 @@ Throw an error from an adapter method when an operation fails. Do not return err
 | `user.createId`                 | `() => string`         | `crypto.randomUUID()` |
 | `user.mapUserAttributes`        | `(db) => UserAttrs`    | (required)            |
 
-`findUserByUniqueId` looks a user up by a unique attribute such as `username`
+`nyx.user.getBy` looks a user up by a unique attribute such as `username`
 or `email`. The adapter reads which attributes are unique from the database
 schema, so nothing needs to be listed in the options. Passing a non-unique
-attribute, or the primary key, throws the error from the adapter.
+attribute, or the primary key, throws an `AdapterError` with code `INVALID_UNIQUE_KEY`.
 
 ### `nyx.session`
 
-| Method                                    | Returns                       |
-| ----------------------------------------- | ----------------------------- |
-| `create(userId, attributes)`              | `{ token, value }`            |
-| `validateToken(token)`                    | `{ session, user }` or `null` |
-| `listByUserId(userId)`                    | `Session[]`                   |
-| `invalidate(userId, sessionId)`           | `boolean` (deleted?)          |
-| `invalidateAll(userId)`                   | `boolean` (deleted?)          |
-| `updateAttributes(sessionId, attributes)` | `void`                   |
-| `$infer`                                  | `Session<SessionAttrs>`       |
+| Method                                            | Returns                       |
+| ------------------------------------------------- | ----------------------------- |
+| `create(userId, attributes)`                      | `{ token, value }`            |
+| `validateToken(token)`                            | `{ session, user }` or `null` |
+| `listByUserId(userId)`                            | `Session[]`                   |
+| `invalidate(userId, sessionId)`                   | `boolean` (deleted?)          |
+| `invalidateAll(userId)`                           | `boolean` (deleted?)          |
+| `invalidateExpiredSessions()`                     | `number` (deleted count)      |
+| `updateAttributes(userId, sessionId, attributes)` | `boolean` (updated?)          |
+| `$infer`                                          | `Session<SessionAttrs>`       |
 
 `nyx.session.raw` returns stored session records without `mapSessionAttributes`,
 including the secret hash. Server-side only.
 
-| Raw method                 | Returns                     |
-| -------------------------- | --------------------------- |
-| `findSessionById(id)`      | `DatabaseSession` or `null` |
-| `findSessionsByUserId(id)` | `DatabaseSession[]`         |
+| Raw method             | Returns                     |
+| ---------------------- | --------------------------- |
+| `get(id)`              | `DatabaseSession` or `null` |
+| `listByUserId(userId)` | `DatabaseSession[]`         |
 
 ### `nyx.user`
 
@@ -227,18 +243,18 @@ including the secret hash. Server-side only.
 | ---------------------------------- | ----------------- |
 | `create(attributes)`               | `User`            |
 | `get(id)`                          | `User` or `null`  |
-| `findUserByUniqueId(key, value)`   | `User` or `null`  |
-| `updateAttributes(id, attributes)` | `void`       |
-| `delete(id)`                       | `void`       |
+| `getBy(key, value)`                | `User` or `null`  |
+| `updateAttributes(id, attributes)` | `void`            |
+| `delete(id)`                       | `void`            |
 | `$infer`                           | `User<UserAttrs>` |
 
 `nyx.user.raw` returns stored user records without `mapUserAttributes`,
 including password hashes. Server-side only, for example to check credentials.
 
-| Raw method                 | Returns                  |
-| -------------------------- | ------------------------ |
-| `findUserById(id)`         | `DatabaseUser` or `null` |
-| `findUserByUniqueId(k, v)` | `DatabaseUser` or `null` |
+| Raw method          | Returns                  |
+| ------------------- | ------------------------ |
+| `get(id)`           | `DatabaseUser` or `null` |
+| `getBy(key, value)` | `DatabaseUser` or `null` |
 
 All methods above throw the adapter's error when the database fails. See [Error handling](#error-handling).
 

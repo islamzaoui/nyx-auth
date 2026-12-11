@@ -35,10 +35,4 @@ describe("TimeSpan", () => {
 		expect(span.elapsedSince(from, new Date("2026-01-01T00:10:00.000Z"))).toBe(true);
 		expect(span.elapsedSince(from, new Date("2026-01-01T01:00:00.000Z"))).toBe(true);
 	});
-
-	test("toDate returns a date ahead of now", () => {
-		const before = Date.now();
-		const date = new TimeSpan(1, "h").toDate();
-		expect(date.getTime()).toBeGreaterThanOrEqual(before + 3_600_000 - 1);
-	});
 });

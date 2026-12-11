@@ -1,4 +1,6 @@
 import type { SessionAPI } from "./api/session";
+import type { UserAPI } from "./api/user";
+import type { AdapterError } from "./errors";
 
 /**
  * Describes the two shapes of an entity's attributes: how they are stored
@@ -13,7 +15,7 @@ export type Attributes<Select extends object = object, Insert extends object = o
 };
 
 /**
- * The fields of a session that {@link Adapter.updateSessionbyId} may change.
+ * The fields of a session that {@link Adapter.updateSessionById} may change.
  *
  * Everything is optional, and `attributes` is a partial of the stored
  * attributes. The `id` and `userId` of a session are immutable.
@@ -23,7 +25,7 @@ export type Attributes<Select extends object = object, Insert extends object = o
 export type SessionUpdate<A extends Attributes = Attributes> = Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>;
 
 /**
- * The fields of a user that {@link Adapter.updateUserbyId} may change.
+ * The fields of a user that {@link Adapter.updateUserById} may change.
  *
  * Everything is optional, and `attributes` is a partial of the stored
  * attributes. The `id` of a user is immutable.
@@ -33,7 +35,7 @@ export type SessionUpdate<A extends Attributes = Attributes> = Partial<Omit<Data
 export type UserUpdate<A extends Attributes = Attributes> = Partial<Omit<DatabaseUser<Partial<A["select"]>>, "id">>;
 
 /**
- * The attribute names a user can be looked up by with {@link Adapter.findUserByUniqueId}.
+ * The attribute names a user can be looked up by with {@link Adapter.findUserByUniqueAttribute}.
  * Only non-primary attributes are included; the primary key is `id`, which is
  * not an attribute.
  *
@@ -81,9 +83,12 @@ export interface DatabaseUser<A extends object = object> {
  *
  * ### Conventions
  *
- * - Methods throw on failure. The error is passed through to the caller unchanged.
- * - `deleteSessionById` / `deleteSessionsByUserId` return `true` when at
- *   least one row was deleted, `false` otherwise.
+ * - Methods throw on failure. Database errors are passed through to the
+ *   caller unchanged. A failure the adapter detects itself (an invalid lookup
+ *   key, an inserted row that cannot be read back) should throw an
+ *   {@link AdapterError} — never a `NyxError`, which adapters must not throw.
+ * - `updateSessionById` / `deleteSessionById` / `deleteSessionsByUserId`
+ *   return `true` when at least one row was changed, `false` otherwise.
  * - `find*` methods return `null` when nothing matches.
  *
  * @typeParam S - Session {@link Attributes}.
@@ -102,11 +107,17 @@ export interface Adapter<S extends Attributes = Attributes, U extends Attributes
 	/**
 	 * Updates a session by its id.
 	 *
+	 * Only updates the session when it belongs to `userId`, so a session can
+	 * never be changed through another user's id. Fields set to `undefined`
+	 * are not written.
+	 *
+	 * @param userId - The id of the user the session must belong to.
 	 * @param sessionId - The id of the session to update.
 	 * @param session - The fields to update.
-	 * @returns Nothing. Throws on failure.
+	 * @returns `true` if a session was updated, `false` if none matched or
+	 * there was nothing to write.
 	 */
-	updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<void>;
+	updateSessionById(userId: string, sessionId: string, session: SessionUpdate<S>): Promise<boolean>;
 
 	/**
 	 * Deletes a session by its id.
@@ -175,24 +186,24 @@ export interface Adapter<S extends Attributes = Attributes, U extends Attributes
 	 *
 	 * The `key` is the attribute name (the property name of the column in the
 	 * user table). The adapter must work out which attributes are unique from
-	 * the database schema, and throw for any other key
-	 * (the primary key included). Never run the query for a non-unique key,
-	 * since several rows could match.
+	 * the database schema, and throw an {@link AdapterError} with code
+	 * `INVALID_UNIQUE_KEY` for any other key (the primary key included). Never
+	 * run the query for a non-unique key, since several rows could match.
 	 *
 	 * @param key - The attribute name to match on. Must be a unique, non-primary attribute.
 	 * @param value - The value to match.
 	 * @returns The user, or `null` if no user matches.
 	 */
-	findUserByUniqueId(key: UserUniqueKey<U>, value: unknown): Promise<DatabaseUser<U["select"]> | null>;
+	findUserByUniqueAttribute(key: UserUniqueKey<U>, value: unknown): Promise<DatabaseUser<U["select"]> | null>;
 
 	/**
-	 * Updates a user by its id.
+	 * Updates a user by its id. Fields set to `undefined` are not written.
 	 *
 	 * @param userId - The id of the user to update.
 	 * @param user - The fields to update.
 	 * @returns Nothing. Throws on failure.
 	 */
-	updateUserbyId(userId: string, user: UserUpdate<U>): Promise<void>;
+	updateUserById(userId: string, user: UserUpdate<U>): Promise<void>;
 
 	/**
 	 * Deletes a user by its id.

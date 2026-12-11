@@ -1,5 +1,6 @@
 import type { Adapter, Attributes, DatabaseUser, UserUniqueKey } from "../adapter";
 import type { Nyx } from "../core";
+import type { AdapterError } from "../errors";
 import { stripUserReservedAttributes } from "../utils/attributes";
 import type { User } from "../utils/types";
 
@@ -111,12 +112,13 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * or `email`, and returns the public user shape.
 	 *
 	 * The adapter decides which attributes are unique, from the database
-	 * schema. Passing a non-unique attribute throws.
+	 * schema. Passing a non-unique attribute throws an {@link AdapterError}
+	 * with code `INVALID_UNIQUE_KEY`.
 	 *
 	 * ### Example
 	 *
 	 * ```ts
-	 * const user = await nyx.user.findUserByUniqueId("username", username);
+	 * const user = await nyx.user.getBy("username", username);
 	 * if (!user) {
 	 * 	// no user with that username
 	 * }
@@ -127,8 +129,8 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * @returns The user (with `mapUserAttributes` applied), or `null` if no user matches.
 	 * @throws The adapter's error if the adapter fails, or `key` is not a unique attribute.
 	 */
-	async findUserByUniqueId<K extends UserUniqueKey<U>>(key: K, value: UniqueValue<U, K>): Promise<User<UserAttrs> | null> {
-		const user = await this.raw.findUserByUniqueId(key, value);
+	async getBy<K extends UserUniqueKey<U>>(key: K, value: UniqueValue<U, K>): Promise<User<UserAttrs> | null> {
+		const user = await this.raw.getBy(key, value);
 		if (!user) return null;
 
 		return {
@@ -146,7 +148,7 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * @throws The adapter's error if the adapter fails to update the user.
 	 */
 	async updateAttributes(id: string, attributes: Partial<U["select"]>): Promise<void> {
-		await this.adapter.updateUserbyId(id, {
+		await this.adapter.updateUserById(id, {
 			attributes: stripUserReservedAttributes(attributes),
 		});
 	}
@@ -193,7 +195,7 @@ export class RawUserAPI<U extends Attributes = Attributes> {
 	 * with that id exists.
 	 * @throws The adapter's error if the adapter fails to fetch the user.
 	 */
-	async findUserById(id: string): Promise<DatabaseUser<U["select"]> | null> {
+	async get(id: string): Promise<DatabaseUser<U["select"]> | null> {
 		return this.adapter.findUserById(id);
 	}
 
@@ -204,7 +206,7 @@ export class RawUserAPI<U extends Attributes = Attributes> {
 	 * ### Example
 	 *
 	 * ```ts
-	 * const record = await nyx.user.raw.findUserByUniqueId("username", username);
+	 * const record = await nyx.user.raw.getBy("username", username);
 	 * if (record && (await verifyPassword(password, record.attributes.passwordHash))) {
 	 * 	// signed in
 	 * }
@@ -215,7 +217,7 @@ export class RawUserAPI<U extends Attributes = Attributes> {
 	 * @returns The stored user (`id` and all attributes), or `null` if no user matches.
 	 * @throws The adapter's error if the adapter fails, or `key` is not a unique attribute.
 	 */
-	async findUserByUniqueId<K extends UserUniqueKey<U>>(key: K, value: UniqueValue<U, K>): Promise<DatabaseUser<U["select"]> | null> {
-		return this.adapter.findUserByUniqueId(key, value);
+	async getBy<K extends UserUniqueKey<U>>(key: K, value: UniqueValue<U, K>): Promise<DatabaseUser<U["select"]> | null> {
+		return this.adapter.findUserByUniqueAttribute(key, value);
 	}
 }

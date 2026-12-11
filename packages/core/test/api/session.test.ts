@@ -54,24 +54,24 @@ function makeSession(id: string, userId: string, lastVerifiedAtMs: number): Data
 }
 
 describe("nyx.session.raw", () => {
-	test("findSessionById returns the stored session including the secret hash", async () => {
+	test("get returns the stored session including the secret hash", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
 		const nyx = createNyx(adapter);
 		const { value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.1.1.1" }));
 
-		const stored = expectResult(await nyx.session.raw.findSessionById(value.id));
+		const stored = expectResult(await nyx.session.raw.get(value.id));
 		expect(stored.id).toBe(value.id);
 		expect(stored.attributes).toEqual({ ipAddress: "1.1.1.1" });
 		expect(stored.secretHash).toBeInstanceOf(Uint8Array);
 	});
 
-	test("findSessionById returns null for an unknown id", async () => {
+	test("get returns null for an unknown id", async () => {
 		const nyx = createNyx(new MockAdapter());
-		expect(await nyx.session.raw.findSessionById("missing")).toBeNull();
+		expect(await nyx.session.raw.get("missing")).toBeNull();
 	});
 
-	test("findSessionsByUserId returns every stored session of the user, expired ones included", async () => {
+	test("listByUserId returns every stored session of the user, expired ones included", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
 		const nyx = createNyx(adapter);
@@ -79,7 +79,7 @@ describe("nyx.session.raw", () => {
 		advance(INACTIVITY_TIMEOUT.milliseconds());
 		expectResult(await nyx.session.create("user-1", { ipAddress: "2.2.2.2" }));
 
-		const sessions = expectResult(await nyx.session.raw.findSessionsByUserId("user-1"));
+		const sessions = expectResult(await nyx.session.raw.listByUserId("user-1"));
 		expect(sessions).toHaveLength(2);
 	});
 });
@@ -242,7 +242,7 @@ describe("nyx.session.validateToken", () => {
 		expect(result).not.toBeNull();
 		const refreshed = adapter.sessions.get(value.id);
 		expect(refreshed?.lastVerifiedAt.getTime()).toBe(nowMs);
-		expect(adapter.calls).toContain("updateSessionbyId");
+		expect(adapter.calls).toContain("updateSessionById");
 	});
 
 	test("does not refresh lastVerifiedAt before the activity check interval", async () => {
@@ -257,7 +257,7 @@ describe("nyx.session.validateToken", () => {
 		expect(result).not.toBeNull();
 		const notRefreshed = adapter.sessions.get(value.id);
 		expect(notRefreshed?.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
-		expect(adapter.calls).not.toContain("updateSessionbyId");
+		expect(adapter.calls).not.toContain("updateSessionById");
 	});
 
 	test("mapped attributes cannot override base fields", async () => {
@@ -343,13 +343,13 @@ describe("nyx.session.updateAttributes", () => {
 		const nyx = createNyx(adapter);
 
 		const { value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
-		const result = await nyx.session.updateAttributes(value.id, {
+		const result = await nyx.session.updateAttributes("user-1", value.id, {
 			ipAddress: "5.5.5.5",
 			userId: "attacker",
 			secretHash: "x",
 			id: "attacker",
 		});
-		expect(result).toBeUndefined();
+		expect(result).toBe(true);
 
 		const stored = adapter.sessions.get(value.id);
 		expect(stored).toBeDefined();
@@ -360,10 +360,30 @@ describe("nyx.session.updateAttributes", () => {
 
 	test("throws the adapter error when the adapter fails", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("updateSessionbyId");
+		adapter.fail("updateSessionById");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.session.updateAttributes("session-1", { ipAddress: "1.1.1.1" })).rejects.toThrow("mock failure");
+		await expect(nyx.session.updateAttributes("user-1", "session-1", { ipAddress: "1.1.1.1" })).rejects.toThrow("mock failure");
+	});
+
+	test("does not update a session of another user", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		await seedUser(adapter, "user-2");
+		const nyx = createNyx(adapter);
+
+		const { value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
+		expect(await nyx.session.updateAttributes("user-2", value.id, { ipAddress: "6.6.6.6" })).toBe(false);
+		expect(adapter.sessions.get(value.id)?.attributes).toEqual({ ipAddress: "1.2.3.4" });
+	});
+
+	test("returns false when there is nothing to write", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const { value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
+		expect(await nyx.session.updateAttributes("user-1", value.id, { ipAddress: undefined })).toBe(false);
 	});
 });
 

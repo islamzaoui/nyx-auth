@@ -49,6 +49,9 @@ export type {
 	UserUniqueKey,
 	UserUpdate,
 } from "./adapter";
+export type { RawSessionAPI, SessionAPI } from "./api/session";
+export type { RawUserAPI, UserAPI } from "./api/user";
 export { Nyx, type NyxOptions } from "./core";
-export { NyxError, type NyxErrorCode } from "./errors";
-export { TimeSpan } from "./time-span";
+export { AdapterError, type AdapterErrorCode, NyxError, type NyxErrorCode } from "./errors";
+export { TimeSpan, type TimeSpanUnit } from "./time-span";
+export type { Session, User } from "./utils/types";

@@ -48,6 +48,16 @@ describe("signup", () => {
 		expect(JSON.stringify(body)).not.toContain("passwordHash");
 	});
 
+	test("returns 409 to one of two concurrent signups for the same username", async () => {
+		const username = uniqueUsername();
+		const responses = await Promise.all([
+			client.auth.signup.$post({ json: { username, password: PASSWORD } }),
+			client.auth.signup.$post({ json: { username, password: PASSWORD } }),
+		]);
+
+		expect(responses.map((res) => res.status).sort()).toEqual([201, 409]);
+	});
+
 	test("returns 409 for a duplicate username", async () => {
 		const { username } = await signup();
 		const res = await client.auth.signup.$post({ json: { username, password: PASSWORD } });
@@ -61,7 +71,7 @@ describe("signup", () => {
 		["too long username", { username: "a".repeat(33), password: PASSWORD }],
 		["invalid username characters", { username: "bad name!", password: PASSWORD }],
 		["short password", { username: "valid_user", password: "short" }],
-		["too long password", { username: "valid_user", password: "a".repeat(73) }],
+		["too long password", { username: "valid_user", password: "a".repeat(257) }],
 	])("rejects %s", async (_name, json) => {
 		const res = await client.auth.signup.$post({ json });
 		expect(res.status).toBe(400);

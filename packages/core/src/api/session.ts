@@ -154,9 +154,10 @@ export class SessionAPI<
 		const sessionSecret = tokenParts[1];
 		if (!sessionId || !sessionSecret) return null;
 
-		const now = new Date();
-
 		const combined = await this.adapter.findSessionWithUserById(sessionId);
+		// Read the clock after the lookup so a slow query cannot backdate
+		// the expiry check or the refreshed `lastVerifiedAt`.
+		const now = new Date();
 		if (!combined) {
 			// Timing equalization: the real path below hashes the supplied
 			// secret and constant-time compares it against the stored hash.
@@ -192,10 +193,7 @@ export class SessionAPI<
 		if (this.activityCheckInterval.elapsedSince(dbSession.lastVerifiedAt, now)) {
 			// The refresh is a best-effort write: whether the adapter throws,
 			// the session stays valid and keeps its previous lastVerifiedAt.
-			const refreshed = await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now }).then(
-				() => true,
-				() => false
-			);
+			const refreshed = await this.adapter.updateSessionById(dbSession.userId, dbSession.id, { lastVerifiedAt: now }).catch(() => false);
 			if (refreshed) {
 				lastVerifiedAt = now;
 			}
@@ -292,19 +290,32 @@ export class SessionAPI<
 	}
 
 	/**
-	 * Updates the attributes of a session.
+	 * Updates the attributes of a session of a user.
+	 *
+	 * Only the user's own sessions can be updated. A session that belongs to
+	 * another user is left alone and `false` is returned, the same as for a
+	 * session that does not exist.
 	 *
 	 * Fields set to `undefined` are ignored (no write happens), so build the
 	 * update from a fresh object rather than reusing a deserialized one that
 	 * may carry `undefined` fields. Pass `null` to clear a column.
 	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * await nyx.session.updateAttributes(user.id, session.id, { ipAddress: "127.0.0.1" });
+	 * ```
+	 *
+	 * @param userId - The id of the user the session must belong to.
 	 * @param sessionId - The id of the session to update.
 	 * @param attributes - The attributes to update. Reserved columns (`id`,
 	 * `userId`, `secretHash`, `createdAt`, `lastVerifiedAt`) are ignored.
+	 * @returns `true` if the session was updated, `false` if no session of that
+	 * user matched or there was nothing to write.
 	 * @throws The adapter's error if the adapter fails to update the session.
 	 */
-	async updateAttributes(sessionId: string, attributes: Partial<S["select"]>): Promise<void> {
-		await this.adapter.updateSessionbyId(sessionId, {
+	async updateAttributes(userId: string, sessionId: string, attributes: Partial<S["select"]>): Promise<boolean> {
+		return this.adapter.updateSessionById(userId, sessionId, {
 			attributes: stripSessionReservedAttributes(attributes),
 		});
 	}
@@ -365,12 +376,18 @@ export class RawSessionAPI<S extends Attributes = Attributes, U extends Attribut
 	/**
 	 * Fetches a stored session by its id, without applying `mapSessionAttributes`.
 	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const record = await nyx.session.raw.get(sessionId);
+	 * ```
+	 *
 	 * @param id - The id of the session to fetch.
 	 * @returns The stored session (including the secret hash), or `null` if no
 	 * session with that id exists or its user is missing.
 	 * @throws The adapter's error if the adapter fails to fetch the session.
 	 */
-	async findSessionById(id: string): Promise<DatabaseSession<S["select"]> | null> {
+	async get(id: string): Promise<DatabaseSession<S["select"]> | null> {
 		const combined = await this.adapter.findSessionWithUserById(id);
 		return combined?.session ?? null;
 	}
@@ -382,7 +399,7 @@ export class RawSessionAPI<S extends Attributes = Attributes, U extends Attribut
 	 * @returns The stored sessions (including secret hashes).
 	 * @throws The adapter's error if the adapter fails to fetch the sessions.
 	 */
-	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
+	async listByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
 		return this.adapter.findSessionsByUserId(userId);
 	}
 }

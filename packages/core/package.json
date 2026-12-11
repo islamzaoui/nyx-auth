@@ -23,24 +23,6 @@
 				"default": "./dist/adapter.js"
 			}
 		},
-		"./core": {
-			"import": {
-				"types": "./dist/core.d.ts",
-				"default": "./dist/core.js"
-			}
-		},
-		"./errors": {
-			"import": {
-				"types": "./dist/errors.d.ts",
-				"default": "./dist/errors.js"
-			}
-		},
-		"./time-span": {
-			"import": {
-				"types": "./dist/time-span.d.ts",
-				"default": "./dist/time-span.js"
-			}
-		},
 		"./package.json": "./package.json"
 	},
 	"author": "islamzaoui",
@@ -59,7 +41,8 @@
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --noEmit",
+		"test": "bun test"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:",

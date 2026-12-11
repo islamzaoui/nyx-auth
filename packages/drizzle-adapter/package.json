@@ -37,12 +37,15 @@
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --build --noEmit"
+		"typecheck": "tsc --build --noEmit",
+		"test": "bun test"
 	},
 	"devDependencies": {
+		"@electric-sql/pglite": "0.6.3",
 		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
-		"bunup": "catalog:"
+		"bunup": "catalog:",
+		"mysql2": "3.26.6"
 	},
 	"peerDependencies": {
 		"@nyx-auth/core": "workspace:*",

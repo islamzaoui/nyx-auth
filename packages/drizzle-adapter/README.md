@@ -102,15 +102,18 @@ in a single query and looks up the result by table name, so same-named tables
   row back, since MySQL has no `RETURNING`). This requires a
   transaction-capable driver such as `mysql2` or PlanetScale; proxy-style
   drivers without transaction support cannot insert.
-- **Delete result reporting** (`invalidate` / `invalidateAll` return values)
-  works with both mysql2-style tuple results and PlanetScale-style object
-  results.
+- **Update and delete result reporting** (`invalidate` / `invalidateAll` /
+  `updateAttributes` return values) works with both mysql2-style tuple results
+  and PlanetScale-style object results. Drivers that only count changed rows
+  report `false` from `updateAttributes` when every value was already stored.
 
 ## Errors
 
 When a database operation fails, the adapter throws. The error is passed through to the core library and your code unchanged, so catch it where you call `nyx.session.*` or `nyx.user.*`.
 
-`findUserByUniqueId(key, value)` throws for a key that is not a unique, non-primary column of the users table. This includes the primary key and columns that are only part of a composite unique key.
+`findUserByUniqueAttribute(key, value)` (behind `nyx.user.getBy`) throws an `AdapterError` with code `INVALID_UNIQUE_KEY` for a key that is not a unique, non-primary column of the users table. This includes the primary key and columns that are only part of a composite unique key. If an inserted row cannot be read back, the adapter throws an `AdapterError` with code `INSERT_NOT_RETURNED`. Constructing the adapter with same-named session and user tables throws an `AdapterError` with code `INVALID_OPTIONS`.
+
+Unique lookups use the database's own comparison rules. MySQL's default collations are case-insensitive, so `getBy("username", "Alice")` also matches `alice` there, while PostgreSQL and SQLite compare case-sensitively. Normalize values (for example, lowercase usernames) before storing and looking them up if you need the same behavior everywhere.
 
 ## Table schema
 

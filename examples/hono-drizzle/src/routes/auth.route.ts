@@ -1,5 +1,6 @@
 import { nyx } from "@/lib/auth/nyx";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { isUniqueViolation } from "@/lib/db/errors";
 import { baseFactory } from "@/lib/factory";
 import { fail, ok } from "@/lib/response";
 import { getSessionMeta, toAuthSession } from "@/lib/utils";
@@ -12,13 +13,16 @@ export const authRoute = baseFactory
 	.post("/signup", validate("json", credentialsSchema), async (c) => {
 		const { username, password } = c.req.valid("json");
 
-		const existing = await nyx.user.findUserByUniqueId("username", username);
-		if (existing) {
+		const passwordHash = await hashPassword(password);
+		// Rely on the unique constraint rather than checking first: a check-then-insert
+		// lets two concurrent signups for the same username race past the check.
+		const user = await nyx.user.create({ username, passwordHash }).catch((error: unknown) => {
+			if (isUniqueViolation(error)) return null;
+			throw error;
+		});
+		if (!user) {
 			return fail(c, 409, "USERNAME_TAKEN", "Username is already taken");
 		}
-
-		const passwordHash = await hashPassword(password);
-		const user = await nyx.user.create({ username, passwordHash });
 
 		const result = await nyx.session.create(user.id, getSessionMeta(c));
 
@@ -28,17 +32,21 @@ export const authRoute = baseFactory
 		const { username, password } = c.req.valid("json");
 
 		// The unmapped record includes the password hash, which `mapUserAttributes` hides from the rest of the app.
-		const record = await nyx.user.raw.findUserByUniqueId("username", username);
+		const record = await nyx.user.raw.getBy("username", username);
 
 		const validPassword = await verifyPassword(password, record?.attributes.passwordHash);
 		if (!record || !validPassword) {
 			return fail(c, 401, "INVALID_CREDENTIALS", "Invalid username or password");
 		}
 
-		const result = await nyx.session.create(record.id, getSessionMeta(c));
-
+		// Fetch the public user before creating the session, so a user deleted in
+		// between fails the sign in without leaving an orphaned session behind.
 		const user = await nyx.user.get(record.id);
-		if (!user) throw new Error(`User ${record.id} not found after sign in`);
+		if (!user) {
+			return fail(c, 401, "INVALID_CREDENTIALS", "Invalid username or password");
+		}
+
+		const result = await nyx.session.create(user.id, getSessionMeta(c));
 
 		return ok(c, "Signed in successfully", { session: toAuthSession(result.value, user), token: result.token });
 	})

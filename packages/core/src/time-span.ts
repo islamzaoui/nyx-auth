@@ -28,7 +28,6 @@ const UNIT_TO_MS: Record<TimeSpanUnit, number> = {
  *
  * const timeout = new TimeSpan(30, "m");
  * timeout.milliseconds(); // 1_800_000
- * timeout.toDate(); // Date 30 minutes from now
  * ```
  */
 export class TimeSpan {
@@ -64,13 +63,6 @@ export class TimeSpan {
 	 */
 	public seconds(): number {
 		return this.milliseconds() / 1000;
-	}
-
-	/**
-	 * Returns a date this time span ahead of the current time.
-	 */
-	public toDate(): Date {
-		return new Date(Date.now() + this.milliseconds());
 	}
 
 	/**

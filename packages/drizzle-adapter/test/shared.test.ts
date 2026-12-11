@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isSecretHash } from "../src/drivers/sanitize";
+import { isSecretHash } from "../src/drivers/shared";
 
 describe("isSecretHash", () => {
 	test("accepts Uint8Array and Buffer", () => {

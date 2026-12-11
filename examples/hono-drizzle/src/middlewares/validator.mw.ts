@@ -1,7 +1,7 @@
 import { zValidator } from "@hono/zod-validator";
 import type { ValidationTargets } from "hono";
 import { type ZodType, z } from "zod";
-import { fail } from "../lib/response";
+import { fail } from "@/lib/response";
 
 export const validate = <T extends ZodType, Target extends keyof ValidationTargets>(target: Target, schema: T) =>
 	zValidator(target, schema, (result, c) => {

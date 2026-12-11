@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Nyx, NyxError, TimeSpan } from "../src";
+import { AdapterError, Nyx, NyxError, TimeSpan } from "../src";
 import { MockAdapter } from "./utils/mock-adapter";
 
 function errorOf(fn: () => unknown): unknown {
@@ -42,6 +42,17 @@ describe("NyxError", () => {
 		const error = new NyxError("INVALID_OPTIONS", "bad");
 		expect(error).toBeInstanceOf(Error);
 		expect(error.name).toBe("NyxError");
+		expect(error.message).toBe("bad");
+	});
+});
+
+describe("AdapterError", () => {
+	test("is an Error with a name, code and message, distinct from NyxError", () => {
+		const error = new AdapterError("INSERT_NOT_RETURNED", "bad");
+		expect(error).toBeInstanceOf(Error);
+		expect(error).not.toBeInstanceOf(NyxError);
+		expect(error.name).toBe("AdapterError");
+		expect(error.code).toBe("INSERT_NOT_RETURNED");
 		expect(error.message).toBe("bad");
 	});
 });

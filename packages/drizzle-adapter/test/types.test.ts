@@ -83,7 +83,7 @@ describe("type inference", () => {
 		expectTypeOf<Parameters<typeof nyx.user.updateAttributes>[1]>().toEqualTypeOf<
 			Partial<{ email: string; nickname: string | null; role: string }>
 		>();
-		expectTypeOf<Parameters<typeof nyx.session.updateAttributes>[1]>().toEqualTypeOf<Partial<{ ipAddress: string | null; userAgent: string }>>();
+		expectTypeOf<Parameters<typeof nyx.session.updateAttributes>[2]>().toEqualTypeOf<Partial<{ ipAddress: string | null; userAgent: string }>>();
 	});
 
 	test("wrong shapes are rejected", () => {
@@ -99,6 +99,8 @@ describe("type inference", () => {
 			void nyx.session.create("id", { ipAddress: "1.1.1.1" });
 			// @ts-expect-error wrong type
 			void nyx.user.updateAttributes("id", { email: 1 });
+			// @ts-expect-error `email` must be looked up by a string
+			void nyx.user.getBy("email", 1);
 		};
 		void wrongShapes;
 	});

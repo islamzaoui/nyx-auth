@@ -36,7 +36,16 @@
  * });
  * ```
  */
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUniqueKey, UserUpdate } from "@nyx-auth/core";
+import {
+	type Adapter,
+	AdapterError,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseUser,
+	type SessionUpdate,
+	type UserUniqueKey,
+	type UserUpdate,
+} from "@nyx-auth/core";
 import { getTableName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
@@ -94,7 +103,7 @@ type DrizzleAdapterConfig =
  * @typeParam U - User {@link Attributes}, inferred from the user table.
  */
 export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attributes = Attributes> implements Adapter<S, U> {
-	private driver: Adapter<S, U>;
+	private readonly driver: Adapter<S, U>;
 
 	/**
 	 * Creates a drizzle adapter for the given database and tables.
@@ -104,10 +113,14 @@ export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attribu
 	 * infer the session and user attribute types from your table definitions.
 	 *
 	 * @param config - The dialect, database instance and tables to use.
+	 * @throws {AdapterError} with code `INVALID_OPTIONS` if both tables have the same name.
 	 */
 	constructor(config: DrizzleAdapterConfig) {
 		if (getTableName(config.tables.sessions) === getTableName(config.tables.users)) {
-			throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`);
+			throw new AdapterError(
+				"INVALID_OPTIONS",
+				`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`
+			);
 		}
 		if (config.dialect === "sqlite") {
 			this.driver = createSQLiteAdapter<S, U>(config.db, config.tables.sessions, config.tables.users);
@@ -206,8 +219,8 @@ export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attribu
 		return this.driver.insertSession(session);
 	}
 
-	updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<void> {
-		return this.driver.updateSessionbyId(sessionId, session);
+	updateSessionById(userId: string, sessionId: string, session: SessionUpdate<S>): Promise<boolean> {
+		return this.driver.updateSessionById(userId, sessionId, session);
 	}
 
 	deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
@@ -234,12 +247,12 @@ export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attribu
 		return this.driver.findUserById(userId);
 	}
 
-	findUserByUniqueId(key: UserUniqueKey<U>, value: unknown): Promise<DatabaseUser<U["select"]> | null> {
-		return this.driver.findUserByUniqueId(key, value);
+	findUserByUniqueAttribute(key: UserUniqueKey<U>, value: unknown): Promise<DatabaseUser<U["select"]> | null> {
+		return this.driver.findUserByUniqueAttribute(key, value);
 	}
 
-	updateUserbyId(userId: string, user: UserUpdate<U>): Promise<void> {
-		return this.driver.updateUserbyId(userId, user);
+	updateUserById(userId: string, user: UserUpdate<U>): Promise<void> {
+		return this.driver.updateUserById(userId, user);
 	}
 
 	deleteUserById(userId: string): Promise<void> {

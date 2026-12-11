@@ -19,15 +19,15 @@ export function expectResult<T>(result: T): NonNullable<T> {
 
 type AdapterOperation =
 	| "insertSession"
-	| "updateSessionbyId"
+	| "updateSessionById"
 	| "deleteSessionById"
 	| "deleteSessionsByUserId"
 	| "deleteExpiredSessions"
 	| "findSessionsByUserId"
 	| "insertUser"
 	| "findUserById"
-	| "findUserByUniqueId"
-	| "updateUserbyId"
+	| "findUserByUniqueAttribute"
+	| "updateUserById"
 	| "deleteUserById"
 	| "findSessionWithUserById";
 
@@ -63,17 +63,22 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return session;
 	}
 
-	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<Attrs>>, "id" | "userId">>): Promise<void> {
-		this.guard("updateSessionbyId");
+	async updateSessionById(
+		userId: string,
+		sessionId: string,
+		session: Partial<Omit<DatabaseSession<Partial<Attrs>>, "id" | "userId">>
+	): Promise<boolean> {
+		this.guard("updateSessionById");
 		const existing = this.sessions.get(sessionId);
-		if (existing) {
-			const { attributes: patchAttributes, ...patchBase } = session;
-			this.sessions.set(sessionId, {
-				...existing,
-				...patchBase,
-				attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
-			});
-		}
+		if (!existing || existing.userId !== userId) return false;
+		const { attributes: patchAttributes, ...patchBase } = session;
+		if (Object.keys(patchBase).length === 0 && Object.keys(patchAttributes ?? {}).length === 0) return false;
+		this.sessions.set(sessionId, {
+			...existing,
+			...patchBase,
+			attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
+		});
+		return true;
 	}
 
 	async deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
@@ -123,8 +128,8 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return this.users.get(userId) ?? null;
 	}
 
-	async findUserByUniqueId(key: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
-		this.guard("findUserByUniqueId");
+	async findUserByUniqueAttribute(key: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
+		this.guard("findUserByUniqueAttribute");
 		if (key === "id") return this.users.get(value as string) ?? null;
 		for (const user of this.users.values()) {
 			if (user.attributes[key] === value) return user;
@@ -132,8 +137,8 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return null;
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<void> {
-		this.guard("updateUserbyId");
+	async updateUserById(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<void> {
+		this.guard("updateUserById");
 		const existing = this.users.get(userId);
 		if (existing) {
 			const { attributes: patchAttributes, ...patchBase } = user;

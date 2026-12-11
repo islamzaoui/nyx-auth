@@ -45,7 +45,7 @@ packages:
 
 ## Support partial attribute updates
 
-- Updated `updateSessionbyId` to merge partial attributes for the new core API
+- Updated `updateSessionById` to merge partial attributes for the new core API
 ```
 
 Use the Package ID form (`"npm:@nyx-auth/core"`) — avoid plain names or `group:` refs, since both can pull in more than one package and reintroduce the duplication problem.
