@@ -1,5 +1,6 @@
-import { afterAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { type DatabaseSession, Nyx, TimeSpan } from "../../src";
+import * as crypto from "../../src/utils/crypto";
 import { hashSecret } from "../../src/utils/crypto";
 import { expectResult, MockAdapter, type TestNyx } from "../utils/mock-adapter";
 
@@ -285,6 +286,46 @@ describe("nyx.session.validateToken", () => {
 		expect(session.userId).toBe("user-1");
 		expect(session.createdAt.getTime()).toBe(BASE_TIME.getTime());
 		expect(session.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
+	});
+
+	test("still returns the session when the lastVerifiedAt refresh throws", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const { token, value } = expectResult(await nyx.session.create("user-1", {}));
+		advance(ACTIVITY_CHECK_INTERVAL.milliseconds());
+		adapter.fail("updateSessionById");
+
+		const { session } = expectResult(await nyx.session.validateToken(token));
+		expect(session.id).toBe(value.id);
+		expect(session.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
+		expect(adapter.calls).toContain("updateSessionById");
+	});
+
+	test("still returns null when deleting an expired session throws", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const { token } = expectResult(await nyx.session.create("user-1", {}));
+		advance(INACTIVITY_TIMEOUT.milliseconds());
+		adapter.fail("deleteSessionById");
+
+		expect(await nyx.session.validateToken(token)).toBeNull();
+		expect(adapter.calls).toContain("deleteSessionById");
+	});
+
+	test("hashes the secret even when the session is not found", async () => {
+		const adapter = new MockAdapter();
+		const nyx = createNyx(adapter);
+		const spy = spyOn(crypto, "hashSecret");
+		try {
+			expect(await nyx.session.validateToken(`${"a".repeat(32)}.${"b".repeat(32)}`)).toBeNull();
+			expect(spy).toHaveBeenCalledTimes(1);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	test("throws the adapter error when the adapter fails", async () => {

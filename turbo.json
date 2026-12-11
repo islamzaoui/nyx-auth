@@ -8,16 +8,17 @@
 		},
 		"build": {
 			"dependsOn": ["^build"],
-			"inputs": ["src/**/*.ts"],
+			"inputs": ["$TURBO_DEFAULT$", "!test/**", "!**/*.md", "!CHANGELOG.md"],
 			"outputs": ["dist/**"]
 		},
 		"typecheck": {
 			"dependsOn": ["^typecheck", "build"],
-			"inputs": ["**/*.ts"]
+			"inputs": ["$TURBO_DEFAULT$", "!**/*.md"]
 		},
 		"test": {
 			"dependsOn": ["^build"],
-			"inputs": ["src/**/*.ts", "test/**/*.ts", "migrations/**"]
+			"env": ["MYSQL_URL"],
+			"inputs": ["$TURBO_DEFAULT$", "!**/*.md"]
 		}
 	},
 	"globalDependencies": ["package.json", "bunfig.toml", "tsconfig*.json", "biome.json"],

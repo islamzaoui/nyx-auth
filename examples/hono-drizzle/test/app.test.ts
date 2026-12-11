@@ -208,3 +208,105 @@ describe("logout", () => {
 		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(200);
 	});
 });
+
+describe("usernames", () => {
+	test("are case-insensitive", async () => {
+		const username = uniqueUsername();
+		await signup(username);
+
+		const duplicate = await client.auth.signup.$post({ json: { username: username.toUpperCase(), password: PASSWORD } });
+		expect(duplicate.status).toBe(409);
+
+		const res = await client.auth.signin.$post({ json: { username: username.toUpperCase(), password: PASSWORD } });
+		expect(res.status).toBe(200);
+	});
+});
+
+describe("cookie sessions", () => {
+	const ORIGIN = "http://localhost";
+	const cookieOf = (res: Response) => res.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+	async function signupWithCookie() {
+		const username = uniqueUsername();
+		const res = await app.request("/auth/signup", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ username, password: PASSWORD }),
+		});
+		expect(res.status).toBe(201);
+		return { username, cookie: cookieOf(res), setCookie: res.headers.get("set-cookie") ?? "" };
+	}
+
+	test("signup sets an HttpOnly, SameSite=Lax session cookie", async () => {
+		const { cookie, setCookie } = await signupWithCookie();
+		expect(cookie).toStartWith("session=");
+		expect(setCookie).toContain("HttpOnly");
+		expect(setCookie).toContain("SameSite=Lax");
+		expect(setCookie).toContain("Path=/");
+	});
+
+	test("the cookie authenticates safe requests", async () => {
+		const { cookie } = await signupWithCookie();
+		const res = await app.request("/auth/sessions/current", { headers: { Cookie: cookie } });
+		expect(res.status).toBe(200);
+	});
+
+	test("rejects state-changing requests without a same-origin Origin header", async () => {
+		const { cookie } = await signupWithCookie();
+
+		const missing = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie } });
+		expect(missing.status).toBe(403);
+		expect(await missing.json()).toMatchObject({ code: "CSRF_REJECTED" });
+
+		const foreign = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie, Origin: "https://evil.example" } });
+		expect(foreign.status).toBe(403);
+	});
+
+	test("logout with a same-origin Origin invalidates the session and clears the cookie", async () => {
+		const { cookie } = await signupWithCookie();
+
+		const res = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie, Origin: ORIGIN } });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("set-cookie")).toMatch(/session=;|Max-Age=0/);
+
+		const after = await app.request("/auth/sessions/current", { headers: { Cookie: cookie } });
+		expect(after.status).toBe(401);
+	});
+
+	test("bearer requests need no Origin header", async () => {
+		const { token } = await signup();
+		const res = await client.auth.logout.$post({}, bearer(token));
+		expect(res.status).toBe(200);
+	});
+});
+
+describe("change password", () => {
+	test("requires authentication", async () => {
+		const res = await client.auth.password.$post({ json: { currentPassword: PASSWORD, newPassword: "new-password-1" } });
+		expect(res.status).toBe(401);
+	});
+
+	test("rejects a wrong current password", async () => {
+		const { token } = await signup();
+		const res = await client.auth.password.$post({ json: { currentPassword: "wrong-password", newPassword: "new-password-1" } }, bearer(token));
+		expect(res.status).toBe(401);
+		expect(await res.json()).toMatchObject({ code: "INVALID_CREDENTIALS" });
+	});
+
+	test("signs out every other device and keeps this one signed in", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherToken = (await jsonOf<{ token: string }>(other)).token;
+
+		const res = await client.auth.password.$post({ json: { currentPassword: PASSWORD, newPassword: "new-password-1" } }, bearer(token));
+		expect(res.status).toBe(200);
+		const { token: freshToken } = await jsonOf<{ token: string }>(res);
+
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(freshToken))).status).toBe(200);
+
+		expect((await client.auth.signin.$post({ json: { username, password: PASSWORD } })).status).toBe(401);
+		expect((await client.auth.signin.$post({ json: { username, password: "new-password-1" } })).status).toBe(200);
+	});
+});

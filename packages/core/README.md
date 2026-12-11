@@ -11,6 +11,16 @@ The core library for nyx-auth. Provides session management and user management v
 bun add @nyx-auth/core
 ```
 
+The package is **ESM-only**: use `import`, not `require()` (a CommonJS `require` fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`). It needs Node.js 20 or newer, or any runtime with global `crypto` (Bun, Deno, Cloudflare Workers).
+
+### Differences from lucia v3
+
+- Mutations are scoped to a user: `invalidate(userId, sessionId)` and `updateAttributes(userId, sessionId, ...)` only touch that user's own sessions.
+- A raw API (`nyx.session.raw`, `nyx.user.raw`) gives unmapped, server-side access to stored records, separate from the mapped public shapes.
+- The attribute mappers are required, so nothing is exposed to your app by accident.
+- Users are managed too (`nyx.user.*`), with lookup by any unique attribute (`getBy`).
+- Methods throw typed errors (`NyxError`, `AdapterError`) instead of returning error values.
+
 ## Usage
 
 ### Create instance & Infer types
@@ -124,7 +134,8 @@ try {
 | `code`              | Thrown when                                                              |
 | ------------------- | ------------------------------------------------------------------------ |
 | `INVALID_OPTIONS`   | `Nyx` is constructed with an invalid session timeout or check interval   |
-| `INVALID_TIME_SPAN` | `TimeSpan` is created with a value that is not finite or overflows       |
+| `INVALID_TIME_SPAN` | `TimeSpan` is created with a value that is not finite, overflows, or has an unknown unit |
+| `UNIQUE_VIOLATION`  | `user.create` or `user.updateAttributes` hits a unique attribute that is already taken (e.g. a username) |
 
 `AdapterError` codes (thrown by an adapter):
 
@@ -133,6 +144,7 @@ try {
 | `INVALID_OPTIONS`     | the adapter is constructed with invalid options                          |
 | `INVALID_UNIQUE_KEY`  | `getBy` is called with an attribute that is not a unique column          |
 | `INSERT_NOT_RETURNED` | the adapter inserted a row but could not read it back                    |
+| `UNIQUE_VIOLATION`    | `insertUser` or `updateUserById` hits a unique constraint of the users table |
 
 ## Custom adapters
 
@@ -169,6 +181,12 @@ Methods return the value described below, or `null`/`false`/`0` where the table 
 `updateSessionById` and `deleteSessionById` must only touch a session that
 belongs to `userId`. `findUserByUniqueAttribute` must throw an `AdapterError` with
 code `INVALID_UNIQUE_KEY` for a key that is not a unique, non-primary column.
+
+`insertUser` and `updateUserById` must throw an `AdapterError` with code
+`UNIQUE_VIOLATION` (keeping the database error as its `cause`) when a unique
+constraint is violated. Core turns it into `NyxError("UNIQUE_VIOLATION")` for
+`nyx.user.create` and `nyx.user.updateAttributes`; any other error propagates
+unchanged.
 
 ### Type reference
 
@@ -264,8 +282,11 @@ All methods above throw the adapter's error when the database fails. See [Error 
   gate access with anything else.
 - **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`)
   cookie** and never in `localStorage`, URLs, or logs. Read the token from the
-  cookie on each request, validate it, and set a new cookie when the session
-  is refreshed.
+  cookie on each request, validate it, and re-send the cookie (with a renewed `Max-Age`) so it does not
+  expire in the browser while the session is still active. `validateToken` does
+  not report when `lastVerifiedAt` was refreshed, so do this on every
+  authenticated response, or on a fixed schedule shorter than
+  `activityCheckInterval`.
 - **Invalidate sessions on credential changes.** Call `invalidateAll(userId)`
   when a user changes their password, email, or when you suspect compromise.
   Also call it on privilege escalation if you want to force re-authentication.

@@ -11,8 +11,6 @@
         "lint-staged": "17.7.0",
         "tegami": "1.5.0",
         "turbo": "2.11.14",
-      },
-      "peerDependencies": {
         "typescript": "catalog:",
       },
     },
@@ -40,9 +38,6 @@
         "@types/bun": "catalog:",
         "bunup": "catalog:",
       },
-      "peerDependencies": {
-        "typescript": "catalog:",
-      },
     },
     "packages/drizzle-adapter": {
       "name": "@nyx-auth/drizzle-adapter",
@@ -52,12 +47,12 @@
         "@nyx-auth/core": "workspace:*",
         "@types/bun": "catalog:",
         "bunup": "catalog:",
+        "drizzle-orm": "catalog:",
         "mysql2": "3.26.6",
       },
       "peerDependencies": {
-        "@nyx-auth/core": "workspace:*",
-        "drizzle-orm": "catalog:",
-        "typescript": "catalog:",
+        "@nyx-auth/core": "workspace:^",
+        "drizzle-orm": ">=1.0.0-rc.4 <2",
       },
     },
     "shared/tsconfig": {

@@ -35,4 +35,9 @@ describe("TimeSpan", () => {
 		expect(span.elapsedSince(from, new Date("2026-01-01T00:10:00.000Z"))).toBe(true);
 		expect(span.elapsedSince(from, new Date("2026-01-01T01:00:00.000Z"))).toBe(true);
 	});
+
+	test("rejects an unknown unit with a clear message", () => {
+		expect(() => new TimeSpan(1, "x" as never)).toThrow('unknown unit "x"');
+		expect(() => new TimeSpan(1, "toString" as never)).toThrow('unknown unit "toString"');
+	});
 });

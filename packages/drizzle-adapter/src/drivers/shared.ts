@@ -17,6 +17,53 @@ export function isSecretHash(secretHash: unknown): secretHash is Uint8Array {
 }
 
 /**
+ * Converts binary data some drivers return for BLOB columns (`ArrayBuffer`
+ * or any `ArrayBufferView`, such as a `DataView`) to a `Uint8Array` view over
+ * the same bytes. Any other value is returned unchanged, so strings and
+ * numbers still fail closed.
+ */
+export function normalizeBinary(value: unknown): unknown {
+	if (value instanceof Uint8Array) return value;
+	if (value instanceof ArrayBuffer) return new Uint8Array(value);
+	if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+	return value;
+}
+
+// Drizzle `columnType`s that hold binary data. `customType` columns are
+// accepted too, since their storage cannot be inspected.
+const BINARY_COLUMN_TYPE = /^(SQLiteBlobBuffer|PgBytea|MySqlBlob|MySqlBinary|MySqlVarBinary)$|Custom/;
+const DATE_COLUMN_DATA_TYPE = /^object date$/;
+
+/**
+ * Checks that the base columns of a session table can hold what nyx-auth
+ * writes: `secretHash` must be binary and `createdAt`/`lastVerifiedAt` must
+ * map to `Date`. Without this a TEXT `secretHash` makes every session fail
+ * closed with no error, which is very hard to debug.
+ *
+ * @throws {AdapterError} with code `INVALID_OPTIONS` listing every problem found.
+ */
+export function assertSessionTableColumns(sessionTable: Table): void {
+	const columns = getColumns(sessionTable) as Record<string, Column | undefined>;
+	const tableName = getTableName(sessionTable);
+	const problems: string[] = [];
+
+	const secretHash = columns.secretHash;
+	if (secretHash && !BINARY_COLUMN_TYPE.test(secretHash.columnType)) {
+		problems.push(`"secretHash" must be a binary column (blob/bytea/binary/varbinary), got ${secretHash.columnType}`);
+	}
+	for (const key of ["createdAt", "lastVerifiedAt"] as const) {
+		const column = columns[key];
+		if (column && !DATE_COLUMN_DATA_TYPE.test(column.dataType) && !column.columnType.includes("Custom")) {
+			problems.push(`"${key}" must map to a Date (use a timestamp/datetime column in date mode), got ${column.columnType}`);
+		}
+	}
+
+	if (problems.length > 0) {
+		throw new AdapterError("INVALID_OPTIONS", `DrizzleAdapter: invalid sessions table "${tableName}": ${problems.join("; ")}`);
+	}
+}
+
+/**
  * The parts of a drizzle table definition needed to find its unique columns.
  * Each dialect's `getTableConfig` returns a structure that fits this shape.
  */
@@ -85,16 +132,31 @@ export function resolveUniqueColumn(columns: Map<string, Column>, key: string): 
 	return column;
 }
 
+const UNIQUE_VIOLATION_CODES = new Set(["SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY", "23505", "ER_DUP_ENTRY"]);
+// SQLite extended result codes: SQLITE_CONSTRAINT_UNIQUE and SQLITE_CONSTRAINT_PRIMARYKEY.
+const SQLITE_UNIQUE_EXTENDED_CODES = new Set([2067, 1555]);
+// MySQL ER_DUP_ENTRY, also reported by MySQL-compatible serverless drivers.
+const MYSQL_DUP_ENTRY_ERRNO = 1062;
+// Last resort for drivers that only expose a message (e.g. Cloudflare D1).
+const UNIQUE_VIOLATION_MESSAGE = /UNIQUE constraint failed|Duplicate entry|duplicate key value violates unique constraint/i;
+
 /**
  * Returns true when `error`, or any error in its `cause` chain (drizzle wraps
- * driver errors), is a unique constraint violation of SQLite, PostgreSQL or MySQL.
+ * driver errors), is a unique constraint violation of SQLite, PostgreSQL or
+ * MySQL.
+ *
+ * Recognizes the `code` of bun:sqlite, better-sqlite3, pg, postgres.js and
+ * mysql2, the `extendedCode`/`errno` of libsql and MySQL-compatible drivers,
+ * and falls back to the message for drivers that expose nothing else (D1).
  */
 export function isUniqueViolation(error: unknown): boolean {
 	for (let current = error; current instanceof Error; current = current.cause as unknown) {
-		const code = (current as { code?: unknown }).code;
-		if (code === "SQLITE_CONSTRAINT_UNIQUE" || code === "SQLITE_CONSTRAINT_PRIMARYKEY" || code === "23505" || code === "ER_DUP_ENTRY") {
-			return true;
-		}
+		const { code, extendedCode, errno } = current as { code?: unknown; extendedCode?: unknown; errno?: unknown };
+		if (typeof code === "string" && UNIQUE_VIOLATION_CODES.has(code)) return true;
+		if (typeof extendedCode === "string" && UNIQUE_VIOLATION_CODES.has(extendedCode)) return true;
+		if (typeof extendedCode === "number" && SQLITE_UNIQUE_EXTENDED_CODES.has(extendedCode)) return true;
+		if (typeof errno === "number" && (errno === MYSQL_DUP_ENTRY_ERRNO || SQLITE_UNIQUE_EXTENDED_CODES.has(errno))) return true;
+		if (UNIQUE_VIOLATION_MESSAGE.test(current.message)) return true;
 	}
 	return false;
 }
@@ -179,7 +241,7 @@ export function mapRowToSession<A extends object>(row: Row): DatabaseSession<A> 
 	return {
 		id: id as string,
 		userId: userId as string,
-		secretHash: secretHash as Uint8Array,
+		secretHash: normalizeBinary(secretHash) as Uint8Array,
 		createdAt: createdAt as Date,
 		lastVerifiedAt: lastVerifiedAt as Date,
 		attributes: attributes as A,
@@ -213,7 +275,9 @@ export function mapJoinedRow<S extends object, U extends object>(
 	const joined = row as Record<string, Row | undefined>;
 	const sessionRow = joined[getTableName(sessionTable)];
 	const userRow = joined[getTableName(userTable)];
-	if (!sessionRow || !userRow || !isSecretHash(sessionRow.secretHash)) return null;
+	if (!sessionRow || !userRow) return null;
+	const secretHash = normalizeBinary(sessionRow.secretHash);
+	if (!isSecretHash(secretHash)) return null;
 
-	return { session: mapRowToSession<S>(sessionRow), user: mapRowToUser<U>(userRow) };
+	return { session: mapRowToSession<S>({ ...sessionRow, secretHash }), user: mapRowToUser<U>(userRow) };
 }

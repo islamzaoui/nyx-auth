@@ -4,6 +4,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 export type ErrorCode =
 	| "VALIDATION_ERROR"
 	| "UNAUTHORIZED"
+	| "CSRF_REJECTED"
 	| "INVALID_CREDENTIALS"
 	| "USERNAME_TAKEN"
 	| "SESSION_NOT_FOUND"

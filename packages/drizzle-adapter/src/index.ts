@@ -52,6 +52,7 @@ import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
 import { createMySQLAdapter, type MySQLSessionTable, type MySQLUserTable } from "./drivers/mysql";
 import { createPostgresAdapter, type PgSessionTable, type PgUserTable } from "./drivers/postgresql";
+import { assertSessionTableColumns } from "./drivers/shared";
 import { createSQLiteAdapter, type SQLiteSessionTable, type SQLiteUserTable } from "./drivers/sqlite";
 
 export type { MySQLSessionTable, MySQLUserTable, PgSessionTable, PgUserTable, SQLiteSessionTable, SQLiteUserTable };
@@ -113,7 +114,8 @@ export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attribu
 	 * infer the session and user attribute types from your table definitions.
 	 *
 	 * @param config - The dialect, database instance and tables to use.
-	 * @throws {AdapterError} with code `INVALID_OPTIONS` if both tables have the same name.
+	 * @throws {AdapterError} with code `INVALID_OPTIONS` if both tables have the same name, if
+	 * `secretHash` is not a binary column, or if `createdAt`/`lastVerifiedAt` do not map to a `Date`.
 	 */
 	constructor(config: DrizzleAdapterConfig) {
 		if (getTableName(config.tables.sessions) === getTableName(config.tables.users)) {
@@ -122,6 +124,7 @@ export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attribu
 				`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`
 			);
 		}
+		assertSessionTableColumns(config.tables.sessions);
 		if (config.dialect === "sqlite") {
 			this.driver = createSQLiteAdapter<S, U>(config.db, config.tables.sessions, config.tables.users);
 		} else if (config.dialect === "postgres") {

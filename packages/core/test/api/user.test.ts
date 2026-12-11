@@ -190,6 +190,21 @@ describe("nyx.user.delete", () => {
 		expect(adapter.sessions.size).toBe(0);
 	});
 
+	test("deletes sessions created while the user was being deleted", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: {} });
+		const nyx = createNyx(adapter);
+		const deleteUserById = adapter.deleteUserById.bind(adapter);
+		adapter.deleteUserById = async (userId) => {
+			await seedSession(adapter, "late-session", userId);
+			await deleteUserById(userId);
+		};
+
+		await nyx.user.delete("user-1");
+		expect(adapter.users.has("user-1")).toBe(false);
+		expect(adapter.sessions.size).toBe(0);
+	});
+
 	test("leaves the user untouched when deleting sessions fails", async () => {
 		const adapter = new MockAdapter();
 		await adapter.insertUser({ id: "user-1", attributes: {} });

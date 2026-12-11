@@ -1,12 +1,13 @@
 import { NyxError } from "@nyx-auth/core";
 import { nyx } from "@/lib/auth/nyx";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import { clearSessionCookie, setSessionCookie } from "@/lib/cookie";
 import { baseFactory } from "@/lib/factory";
 import { fail, ok } from "@/lib/response";
 import { getSessionMeta, toAuthSession } from "@/lib/utils";
 import { requireAuth } from "@/middlewares/require-auth.mw";
 import { validate } from "@/middlewares/validator.mw";
-import { credentialsSchema } from "@/schemas";
+import { changePasswordSchema, credentialsSchema } from "@/schemas";
 
 export const authRoute = baseFactory
 	.createApp()
@@ -25,6 +26,7 @@ export const authRoute = baseFactory
 		}
 
 		const result = await nyx.session.create(user.id, getSessionMeta(c));
+		setSessionCookie(c, result.token);
 
 		return ok(c, "Signed up successfully", { session: toAuthSession(result.value, user), token: result.token }, 201);
 	})
@@ -47,6 +49,7 @@ export const authRoute = baseFactory
 		}
 
 		const result = await nyx.session.create(user.id, getSessionMeta(c));
+		setSessionCookie(c, result.token);
 
 		return ok(c, "Signed in successfully", { session: toAuthSession(result.value, user), token: result.token });
 	})
@@ -80,8 +83,28 @@ export const authRoute = baseFactory
 		if (!result) return fail(c, 404, "SESSION_NOT_FOUND", "Session not found");
 		return ok(c, "Session revoked");
 	})
+	.post("/password", requireAuth, validate("json", changePasswordSchema), async (c) => {
+		const { currentPassword, newPassword } = c.req.valid("json");
+		const { user } = c.get("session");
+
+		const record = await nyx.user.raw.get(user.id);
+		if (!record || !(await verifyPassword(currentPassword, record.attributes.passwordHash))) {
+			return fail(c, 401, "INVALID_CREDENTIALS", "Current password is incorrect");
+		}
+
+		await nyx.user.updateAttributes(user.id, { passwordHash: await hashPassword(newPassword) });
+
+		// A changed password must sign out every device, this one included, which
+		// then gets a fresh session so the user stays signed in here.
+		await nyx.session.invalidateAll(user.id);
+		const result = await nyx.session.create(user.id, getSessionMeta(c));
+		setSessionCookie(c, result.token);
+
+		return ok(c, "Password changed successfully", { session: toAuthSession(result.value, user), token: result.token });
+	})
 	.post("/logout", requireAuth, async (c) => {
 		const { id, user } = c.get("session");
 		await nyx.session.invalidate(user.id, id);
+		clearSessionCookie(c);
 		return ok(c, "Logged out successfully");
 	});

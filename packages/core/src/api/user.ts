@@ -53,9 +53,7 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * export type User = typeof nyx.user.$infer;
 	 * ```
 	 */
-	get $infer(): User<UserAttrs> {
-		return {} as User<UserAttrs>;
-	}
+	declare readonly $infer: User<UserAttrs>;
 
 	/**
 	 * Creates a new user and returns the public user shape.
@@ -66,7 +64,6 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 * const user = await nyx.user.create({
 	 * 	email,
 	 * 	passwordHash,
-	 * 	createdAt: new Date().toISOString(),
 	 * });
 	 * ```
 	 *
@@ -171,7 +168,9 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	 *
 	 * Sessions are deleted first; if that fails, the user is left untouched
 	 * so the operation can be retried. If it succeeds but deleting the user
-	 * fails, the user remains with no active sessions.
+	 * fails, the user remains with no active sessions. Sessions are deleted
+	 * again after the user, so one created concurrently between the two
+	 * statements is not left behind as an orphan.
 	 *
 	 * @param id - The id of the user to delete.
 	 * @throws The adapter's error if the adapter fails to delete the sessions or the user.
@@ -179,6 +178,7 @@ export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object
 	async delete(id: string): Promise<void> {
 		await this.adapter.deleteSessionsByUserId(id);
 		await this.adapter.deleteUserById(id);
+		await this.adapter.deleteSessionsByUserId(id);
 	}
 }
 

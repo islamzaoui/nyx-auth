@@ -1,7 +1,7 @@
 # Project Configuration
 
 - **Language**: TypeScript
-- **Package Manager**: Bun v1.3.13
+- **Package Manager**: Bun v1.4.5
 - **Monorepo Tool**: Turborepo
 - **Versioning**: Tegami
 - **Linting**: Biome

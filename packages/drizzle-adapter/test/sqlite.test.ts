@@ -149,7 +149,14 @@ describe("DrizzleAdapter sqlite", () => {
 		});
 		const db = drizzle({ client: new Database(":memory:") });
 
-		expect(() => DrizzleAdapter.sqlite({ db, tables: { sessions, users } })).toThrow(AdapterError);
+		const create = () => DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
+		expect(create).toThrow(AdapterError);
+		expect(create).toThrow(/must have distinct names/);
+		try {
+			create();
+		} catch (error) {
+			expect((error as AdapterError).code).toBe("INVALID_OPTIONS");
+		}
 	});
 
 	test("returns null when the joined user is missing", async () => {
@@ -187,19 +194,7 @@ describe("DrizzleAdapter sqlite", () => {
 		expect(await adapter.findSessionWithUserById("orphan")).toBeNull();
 	});
 
-	test("treats a text-typed secretHash column as an invalid session", async () => {
-		const sqlite = new Database(":memory:");
-		sqlite.run(`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE)`);
-		sqlite.run(`CREATE TABLE sessions_bad (
-			id TEXT PRIMARY KEY,
-			user_id TEXT NOT NULL,
-			secret_hash TEXT NOT NULL,
-			created_at INTEGER NOT NULL,
-			last_verified_at INTEGER NOT NULL
-		)`);
-		sqlite.run(`INSERT INTO users VALUES ('user-1', 'a@b.c')`);
-		sqlite.run(`INSERT INTO sessions_bad VALUES ('session-1', 'user-1', 'c2VjcmV0', 0, 0)`);
-
+	test("rejects a text-typed secretHash column at construction", () => {
 		const users = sqliteTable("users", {
 			id: text("id").primaryKey(),
 			email: text("email").notNull().unique(),
@@ -208,17 +203,15 @@ describe("DrizzleAdapter sqlite", () => {
 			id: text("id").primaryKey(),
 			userId: text("user_id").notNull(),
 			secretHash: text("secret_hash").notNull(),
-			createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+			createdAt: integer("created_at", { mode: "number" }).notNull(),
 			lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
 		});
+		const db = drizzle({ client: new Database(":memory:") });
 
-		const adapter = new DrizzleAdapter({
-			dialect: "sqlite",
-			db: drizzle({ client: sqlite }),
-			tables: { sessions: badSessions as never, users: users as never },
-		} as never);
-
-		const result = await adapter.findSessionWithUserById("session-1");
-		expect(result).toBeNull();
+		const create = () => new DrizzleAdapter({ dialect: "sqlite", db, tables: { sessions: badSessions as never, users: users as never } } as never);
+		expect(create).toThrow(AdapterError);
+		expect(create).toThrow(/"secretHash" must be a binary column/);
+		expect(create).toThrow(/"createdAt" must map to a Date/);
+		expect(create).not.toThrow(/"lastVerifiedAt"/);
 	});
 });

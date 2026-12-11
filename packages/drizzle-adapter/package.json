@@ -45,11 +45,14 @@
 		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
 		"bunup": "catalog:",
+		"drizzle-orm": "catalog:",
 		"mysql2": "3.26.6"
 	},
 	"peerDependencies": {
-		"@nyx-auth/core": "workspace:*",
-		"drizzle-orm": "catalog:",
-		"typescript": "catalog:"
+		"@nyx-auth/core": "workspace:^",
+		"drizzle-orm": ">=1.0.0-rc.4 <2"
+	},
+	"engines": {
+		"node": ">=20"
 	}
 }

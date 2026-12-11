@@ -71,9 +71,7 @@ export class SessionAPI<
 	 * export type Session = typeof nyx.session.$infer;
 	 * ```
 	 */
-	get $infer(): Session<SessionAttrs> {
-		return {} as Session<SessionAttrs>;
-	}
+	declare readonly $infer: Session<SessionAttrs>;
 
 	/**
 	 * Creates a new session for a user and returns the session token and value.
@@ -149,10 +147,9 @@ export class SessionAPI<
 	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
 		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
 
-		const tokenParts = token.split(".");
-		const sessionId = tokenParts[0];
-		const sessionSecret = tokenParts[1];
-		if (!sessionId || !sessionSecret) return null;
+		const separator = token.indexOf(".");
+		const sessionId = token.slice(0, separator);
+		const sessionSecret = token.slice(separator + 1);
 
 		const combined = await this.adapter.findSessionWithUserById(sessionId);
 		// Read the clock after the lookup so a slow query cannot backdate
