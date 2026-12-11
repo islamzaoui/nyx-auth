@@ -1,139 +1,46 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
+import {
+	type Adapter,
+	AdapterError,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseUser,
+	type SessionUpdate,
+	type UserUpdate,
+} from "@nyx-auth/core";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
-type AttributeColumn<T> = MySqlColumn<
+/** A non-null column holding `Data`, as required of the base columns. */
+type NotNullColumn<Data> = MySqlColumn<
 	{
 		dataType: any;
-		notNull: boolean;
+		notNull: true;
 		hasDefault: boolean;
-		data: T;
+		data: Data;
 		driverParam: any;
 		name: any;
 		tableName: any;
 		enumValues: any;
-		isPrimaryKey: boolean;
-		isAutoincrement: boolean;
-		hasRuntimeDefault: boolean;
+		isPrimaryKey: any;
+		isAutoincrement: any;
+		hasRuntimeDefault: any;
 		generated: any;
 		identity: any;
 	},
 	any
 >;
 
-type BaseColumns = {
-	id: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	userId: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	secretHash: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Uint8Array;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	createdAt: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	lastVerifiedAt: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type SessionColumns = {
+	id: NotNullColumn<string>;
+	userId: NotNullColumn<string>;
+	secretHash: NotNullColumn<Uint8Array>;
+	createdAt: NotNullColumn<Date>;
+	lastVerifiedAt: NotNullColumn<Date>;
 };
 
-type UserBaseColumns = {
-	id: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type UserColumns = {
+	id: NotNullColumn<string>;
 };
 
 /**
@@ -142,12 +49,10 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type MySQLSessionTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLSessionTable = MySqlTableWithColumns<{
 	dialect: "mysql";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: SessionColumns;
 	schema: any;
 	name: any;
 }>;
@@ -157,25 +62,23 @@ export type MySQLSessionTable<A extends Record<string, any> = Record<never, neve
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type MySQLUserTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLUserTable = MySqlTableWithColumns<{
 	dialect: "mysql";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: UserColumns;
 	schema: any;
 	name: any;
 }>;
 
-export function createMySQLAdapter<A extends Attributes, UA extends Attributes>(
+export function createMySQLAdapter<S extends Attributes, U extends Attributes>(
 	db: MySqlAsyncDatabase<any, any>,
 	sessionTable: MySQLSessionTable,
 	userTable: MySQLUserTable
-): Adapter<A, UA> {
-	return new MySQLCoreAdapter<A, UA>(db, sessionTable, userTable);
+): Adapter<S, U> {
+	return new MySQLCoreAdapter<S, U>(db, sessionTable, userTable);
 }
 
-class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
+class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
 	private db: MySqlAsyncDatabase<any, any>;
 	private sessionTable: MySQLSessionTable;
 	private userTable: MySQLUserTable;
@@ -186,7 +89,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
@@ -206,14 +109,11 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				}
 				return inserted;
 			})
-			.then((row) => mapRowToSession<A["select"]>(row))
+			.then((row) => mapRowToSession<S["select"]>(row))
 			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -255,7 +155,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
 		return this.db
 			.transaction(async (tx) => {
 				await tx.insert(this.userTable).values({
@@ -268,11 +168,11 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				}
 				return inserted;
 			})
-			.then((row) => mapRowToUser<UA["select"]>(row))
+			.then((row) => mapRowToUser<U["select"]>(row))
 			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -280,12 +180,12 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 			.limit(1)
 			.then(([row]) => {
 				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
+				return mapRowToUser<U["select"]>(row);
 			})
 			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return undefined;
 
@@ -307,7 +207,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 
 	async findSessionWithUserById(
 		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -333,8 +233,8 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 					return null;
 				}
 
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
+				const dbSession = mapRowToSession<S["select"]>(sessionRow);
+				const dbUser = mapRowToUser<U["select"]>(userRow);
 
 				return { session: dbSession, user: dbUser };
 			})
@@ -342,22 +242,24 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 	}
 }
 
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
+type Row = Record<string, unknown>;
+
+function mapRowToSession<A extends object>(row: Row): DatabaseSession<A> {
 	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
 	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
+		id: id as string,
+		userId: userId as string,
+		secretHash: secretHash as Uint8Array,
+		createdAt: createdAt as Date,
+		lastVerifiedAt: lastVerifiedAt as Date,
 		attributes: attributes as A,
 	};
 }
 
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
+function mapRowToUser<A extends object>(row: Row): DatabaseUser<A> {
 	const { id, ...attributes } = row;
 	return {
-		id,
+		id: id as string,
 		attributes: attributes as A,
 	};
 }

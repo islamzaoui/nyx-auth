@@ -11,20 +11,15 @@ import type { User } from "../utils/types";
  * never throw — on failure they return an {@link UnexpectedError} instead.
  * Check with `result instanceof Error`.
  *
- * @typeParam Select - User attributes as stored in the database.
- * @typeParam Insert - User attributes accepted when creating a user.
+ * @typeParam U - User {@link Attributes} of the adapter (`select` as stored, `insert` as accepted on creation).
  * @typeParam UserAttrs - User attributes exposed to the application.
  */
-export class UserAPI<Select extends object = object, Insert extends object = object, UserAttrs extends object = Select> {
-	private readonly adapter: Adapter<Attributes, Attributes<Select, Insert>>;
+export class UserAPI<U extends Attributes = Attributes, UserAttrs extends object = U["select"]> {
+	private readonly adapter: Adapter<Attributes, U>;
 	private readonly createId: () => string;
-	private readonly mapUserAttributes: (databaseUserAttributes: Select) => UserAttrs;
+	private readonly mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs;
 
-	constructor(
-		adapter: Adapter<Attributes, Attributes<Select, Insert>>,
-		createId: () => string,
-		mapUserAttributes: (databaseUserAttributes: Select) => UserAttrs
-	) {
+	constructor(adapter: Adapter<Attributes, U>, createId: () => string, mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs) {
 		this.adapter = adapter;
 		this.createId = createId;
 		this.mapUserAttributes = mapUserAttributes;
@@ -65,7 +60,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * @returns The created user (with `mapUserAttributes` applied), or an
 	 * {@link UnexpectedError} on failure.
 	 */
-	async create(attributes: Insert): Promise<User<UserAttrs> | UnexpectedError> {
+	async create(attributes: U["insert"]): Promise<User<UserAttrs> | UnexpectedError> {
 		try {
 			const id = this.createId();
 
@@ -130,7 +125,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * is ignored.
 	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
 	 */
-	async updateAttributes(id: string, attributes: Partial<Select>): Promise<undefined | UnexpectedError> {
+	async updateAttributes(id: string, attributes: Partial<U["select"]>): Promise<undefined | UnexpectedError> {
 		try {
 			const result = await this.adapter.updateUserbyId(id, {
 				attributes: stripUserReservedAttributes(attributes),

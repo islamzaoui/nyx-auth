@@ -1,118 +1,43 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
+import {
+	type Adapter,
+	AdapterError,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseUser,
+	type SessionUpdate,
+	type UserUpdate,
+} from "@nyx-auth/core";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
-type AttributeColumn<T> = SQLiteColumn<{
+/** A non-null column holding `Data`, as required of the base columns. */
+type NotNullColumn<Data> = SQLiteColumn<{
 	dataType: any;
-	notNull: boolean;
+	notNull: true;
 	hasDefault: boolean;
-	data: T;
+	data: Data;
 	driverParam: any;
 	name: any;
 	tableName: any;
 	enumValues: any;
-	isPrimaryKey: boolean;
-	isAutoincrement: boolean;
-	hasRuntimeDefault: boolean;
+	isPrimaryKey: any;
+	isAutoincrement: any;
+	hasRuntimeDefault: any;
 	generated: any;
 	identity: any;
 }>;
 
-type BaseColumns = {
-	id: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	userId: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	secretHash: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Uint8Array;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	createdAt: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Date;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	lastVerifiedAt: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Date;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
+type SessionColumns = {
+	id: NotNullColumn<string>;
+	userId: NotNullColumn<string>;
+	secretHash: NotNullColumn<Uint8Array>;
+	createdAt: NotNullColumn<Date>;
+	lastVerifiedAt: NotNullColumn<Date>;
 };
 
-type UserBaseColumns = {
-	id: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
+type UserColumns = {
+	id: NotNullColumn<string>;
 };
 
 /**
@@ -121,12 +46,10 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type SQLiteSessionTable<A extends Record<string, any> = Record<never, never>> = SQLiteTableWithColumns<{
+export type SQLiteSessionTable = SQLiteTableWithColumns<{
 	dialect: "sqlite";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: SessionColumns;
 	schema: any;
 	name: any;
 }>;
@@ -136,25 +59,23 @@ export type SQLiteSessionTable<A extends Record<string, any> = Record<never, nev
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type SQLiteUserTable<A extends Record<string, any> = Record<never, never>> = SQLiteTableWithColumns<{
+export type SQLiteUserTable = SQLiteTableWithColumns<{
 	dialect: "sqlite";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: UserColumns;
 	schema: any;
 	name: any;
 }>;
 
-export function createSQLiteAdapter<A extends Attributes, UA extends Attributes>(
+export function createSQLiteAdapter<S extends Attributes, U extends Attributes>(
 	db: SQLiteAsyncDatabase<any, any, any>,
 	sessionTable: SQLiteSessionTable,
 	userTable: SQLiteUserTable
-): Adapter<A, UA> {
-	return new SQLiteCoreAdapter<A, UA>(db, sessionTable, userTable);
+): Adapter<S, U> {
+	return new SQLiteCoreAdapter<S, U>(db, sessionTable, userTable);
 }
 
-class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
+class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
 	private db: SQLiteAsyncDatabase<any, any, any>;
 	private sessionTable: SQLiteSessionTable;
 	private userTable: SQLiteUserTable;
@@ -165,7 +86,7 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
 		return Promise.resolve(
 			this.db
 				.insert(this.sessionTable)
@@ -182,16 +103,13 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 		)
 			.then(([row]) =>
 				row
-					? mapRowToSession<A["select"]>(row)
+					? mapRowToSession<S["select"]>(row)
 					: new AdapterError({ operation: "insertSession", cause: new Error("Failed to retrieve inserted session") })
 			)
 			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -228,7 +146,7 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
 		return Promise.resolve(
 			this.db
 				.insert(this.userTable)
@@ -240,21 +158,21 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 				.all()
 		)
 			.then(([row]) =>
-				row ? mapRowToUser<UA["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
+				row ? mapRowToUser<U["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
 			)
 			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
 		return Promise.resolve(this.db.select().from(this.userTable).where(eq(this.userTable.id, userId)).get())
 			.then((row) => {
 				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
+				return mapRowToUser<U["select"]>(row);
 			})
 			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return undefined;
 
@@ -271,7 +189,7 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 
 	async findSessionWithUserById(
 		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
 		return Promise.resolve(
 			this.db
 				.select()
@@ -299,8 +217,8 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 					return null;
 				}
 
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
+				const dbSession = mapRowToSession<S["select"]>(sessionRow);
+				const dbUser = mapRowToUser<U["select"]>(userRow);
 
 				return { session: dbSession, user: dbUser };
 			})
@@ -308,22 +226,24 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 	}
 }
 
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
+type Row = Record<string, unknown>;
+
+function mapRowToSession<A extends object>(row: Row): DatabaseSession<A> {
 	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
 	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
+		id: id as string,
+		userId: userId as string,
+		secretHash: secretHash as Uint8Array,
+		createdAt: createdAt as Date,
+		lastVerifiedAt: lastVerifiedAt as Date,
 		attributes: attributes as A,
 	};
 }
 
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
+function mapRowToUser<A extends object>(row: Row): DatabaseUser<A> {
 	const { id, ...attributes } = row;
 	return {
-		id,
+		id: id as string,
 		attributes: attributes as A,
 	};
 }

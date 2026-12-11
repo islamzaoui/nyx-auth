@@ -13,6 +13,26 @@ export type Attributes<Select extends object = object, Insert extends object = o
 };
 
 /**
+ * The fields of a session that {@link Adapter.updateSessionbyId} may change.
+ *
+ * Everything is optional, and `attributes` is a partial of the stored
+ * attributes. The `id` and `userId` of a session are immutable.
+ *
+ * @typeParam A - The session {@link Attributes}.
+ */
+export type SessionUpdate<A extends Attributes = Attributes> = Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>;
+
+/**
+ * The fields of a user that {@link Adapter.updateUserbyId} may change.
+ *
+ * Everything is optional, and `attributes` is a partial of the stored
+ * attributes. The `id` of a user is immutable.
+ *
+ * @typeParam A - The user {@link Attributes}.
+ */
+export type UserUpdate<A extends Attributes = Attributes> = Partial<Omit<DatabaseUser<Partial<A["select"]>>, "id">>;
+
+/**
  * A session row as stored by an {@link Adapter}.
  *
  * @typeParam A - The shape of the session attributes.
@@ -72,10 +92,10 @@ export class AdapterError extends Error {
  *   least one row was deleted, `false` otherwise.
  * - `find*` methods return `null` when nothing matches.
  *
- * @typeParam A - Session {@link Attributes}.
- * @typeParam UA - User {@link Attributes}.
+ * @typeParam S - Session {@link Attributes}.
+ * @typeParam U - User {@link Attributes}.
  */
-export interface Adapter<A extends Attributes = Attributes, UA extends Attributes = Attributes> {
+export interface Adapter<S extends Attributes = Attributes, U extends Attributes = Attributes> {
 	/**
 	 * Inserts a session and returns the stored row.
 	 *
@@ -83,7 +103,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * core library and must be used as-is.
 	 * @returns The stored session, or an {@link AdapterError} on failure.
 	 */
-	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError>;
+	insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError>;
 
 	/**
 	 * Updates a session by its id.
@@ -92,10 +112,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @param session - The fields to update.
 	 * @returns `undefined` on success, or an {@link AdapterError} on failure.
 	 */
-	updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError>;
+	updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError>;
 
 	/**
 	 * Deletes a session by its id.
@@ -134,7 +151,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * library and must be used as-is.
 	 * @returns The stored user, or an {@link AdapterError} on failure.
 	 */
-	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError>;
+	insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError>;
 
 	/**
 	 * Fetches a user by its id.
@@ -142,7 +159,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @param userId - The id of the user to fetch.
 	 * @returns The user, `null` if no user with that id exists, or an {@link AdapterError} on failure.
 	 */
-	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError>;
+	findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError>;
 
 	/**
 	 * Updates a user by its id.
@@ -151,7 +168,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @param user - The fields to update.
 	 * @returns `undefined` on success, or an {@link AdapterError} on failure.
 	 */
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError>;
+	updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError>;
 
 	/**
 	 * Deletes a user by its id.
@@ -177,5 +194,43 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 */
 	findSessionWithUserById(
 		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError>;
+	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError>;
 }
+
+/**
+ * Any {@link Adapter}, regardless of its attribute types. Use it as a
+ * generic constraint (`T extends AnyAdapter`), not as a value type.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: `any` is the only bound every concrete adapter satisfies, since the attribute types are invariant.
+export type AnyAdapter = Adapter<any, any>;
+
+/**
+ * Extracts the session {@link Attributes} of an {@link Adapter} type.
+ *
+ * Reads the shapes off the adapter's `insertSession` method, so it works for
+ * any adapter implementation without having to name its generics.
+ *
+ * ```ts
+ * type SessionAttrs = InferSessionAttributes<typeof adapter>;
+ * //   ^? { select: { ipAddress: string | null }; insert: { ipAddress?: string | null } }
+ * ```
+ *
+ * @typeParam T - The adapter type.
+ */
+export type InferSessionAttributes<T extends AnyAdapter> = {
+	select: Exclude<Awaited<ReturnType<T["insertSession"]>>, AdapterError>["attributes"];
+	insert: Parameters<T["insertSession"]>[0]["attributes"];
+};
+
+/**
+ * Extracts the user {@link Attributes} of an {@link Adapter} type.
+ *
+ * Reads the shapes off the adapter's `insertUser` method, so it works for
+ * any adapter implementation without having to name its generics.
+ *
+ * @typeParam T - The adapter type.
+ */
+export type InferUserAttributes<T extends AnyAdapter> = {
+	select: Exclude<Awaited<ReturnType<T["insertUser"]>>, AdapterError>["attributes"];
+	insert: Parameters<T["insertUser"]>[0]["attributes"];
+};

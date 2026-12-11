@@ -1,146 +1,47 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
+import {
+	type Adapter,
+	AdapterError,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseUser,
+	type SessionUpdate,
+	type UserUpdate,
+} from "@nyx-auth/core";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
 import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
-type AttributeColumn<T> = PgColumn<
+/** A non-null column holding `Data`, as required of the base columns. */
+type NotNullColumn<Data> = PgColumn<
 	any,
 	{
 		dataType: any;
-		notNull: boolean;
+		notNull: true;
 		hasDefault: boolean;
-		data: T;
+		data: Data;
 		driverParam: any;
 		name: any;
 		tableName: any;
 		enumValues: any;
-		isPrimaryKey: boolean;
-		isAutoincrement: boolean;
-		hasRuntimeDefault: boolean;
+		isPrimaryKey: any;
+		isAutoincrement: any;
+		hasRuntimeDefault: any;
 		generated: any;
 		identity: any;
 	},
 	any
 >;
 
-type BaseColumns = {
-	id: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	userId: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	secretHash: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Uint8Array;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	createdAt: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	lastVerifiedAt: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type SessionColumns = {
+	id: NotNullColumn<string>;
+	userId: NotNullColumn<string>;
+	secretHash: NotNullColumn<Uint8Array>;
+	createdAt: NotNullColumn<Date>;
+	lastVerifiedAt: NotNullColumn<Date>;
 };
 
-type UserBaseColumns = {
-	id: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type UserColumns = {
+	id: NotNullColumn<string>;
 };
 
 /**
@@ -149,12 +50,10 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type PgSessionTable<A extends Record<string, any> = Record<never, never>> = PgTableWithColumns<{
+export type PgSessionTable = PgTableWithColumns<{
 	dialect: "pg";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: SessionColumns;
 	schema: any;
 	name: any;
 }>;
@@ -164,25 +63,23 @@ export type PgSessionTable<A extends Record<string, any> = Record<never, never>>
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type PgUserTable<A extends Record<string, any> = Record<never, never>> = PgTableWithColumns<{
+export type PgUserTable = PgTableWithColumns<{
 	dialect: "pg";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: UserColumns;
 	schema: any;
 	name: any;
 }>;
 
-export function createPostgresAdapter<A extends Attributes, UA extends Attributes>(
+export function createPostgresAdapter<S extends Attributes, U extends Attributes>(
 	db: PgAsyncDatabase<any, any>,
 	sessionTable: PgSessionTable,
 	userTable: PgUserTable
-): Adapter<A, UA> {
-	return new PostgresCoreAdapter<A, UA>(db, sessionTable, userTable);
+): Adapter<S, U> {
+	return new PostgresCoreAdapter<S, U>(db, sessionTable, userTable);
 }
 
-class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
+class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
 	private db: PgAsyncDatabase<any, any>;
 	private sessionTable: PgSessionTable;
 	private userTable: PgUserTable;
@@ -193,7 +90,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
 		return this.db
 			.insert(this.sessionTable)
 			.values({
@@ -207,16 +104,13 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			.returning()
 			.then(([row]) =>
 				row
-					? mapRowToSession<A["select"]>(row)
+					? mapRowToSession<S["select"]>(row)
 					: new AdapterError({ operation: "insertSession", cause: new Error("Failed to retrieve inserted session") })
 			)
 			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -261,7 +155,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
 		return this.db
 			.insert(this.userTable)
 			.values({
@@ -270,12 +164,12 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			})
 			.returning()
 			.then(([row]) =>
-				row ? mapRowToUser<UA["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
+				row ? mapRowToUser<U["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
 			)
 			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -283,12 +177,12 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			.limit(1)
 			.then(([row]) => {
 				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
+				return mapRowToUser<U["select"]>(row);
 			})
 			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	async updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return undefined;
 
@@ -310,7 +204,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 
 	async findSessionWithUserById(
 		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -336,8 +230,8 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 					return null;
 				}
 
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
+				const dbSession = mapRowToSession<S["select"]>(sessionRow);
+				const dbUser = mapRowToUser<U["select"]>(userRow);
 
 				return { session: dbSession, user: dbUser };
 			})
@@ -345,22 +239,24 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 	}
 }
 
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
+type Row = Record<string, unknown>;
+
+function mapRowToSession<A extends object>(row: Row): DatabaseSession<A> {
 	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
 	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
+		id: id as string,
+		userId: userId as string,
+		secretHash: secretHash as Uint8Array,
+		createdAt: createdAt as Date,
+		lastVerifiedAt: lastVerifiedAt as Date,
 		attributes: attributes as A,
 	};
 }
 
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
+function mapRowToUser<A extends object>(row: Row): DatabaseUser<A> {
 	const { id, ...attributes } = row;
 	return {
-		id,
+		id: id as string,
 		attributes: attributes as A,
 	};
 }

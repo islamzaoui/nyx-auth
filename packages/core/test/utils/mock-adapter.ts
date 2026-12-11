@@ -6,7 +6,7 @@ export type SessionAttrs = { ipAddress: unknown };
 export type UserAttrs = { email: unknown };
 type MockSessionAttributes = Attributes<Attrs, Attrs>;
 type MockUserAttributes = Attributes<Attrs, Attrs>;
-export type TestNyx = Nyx<Attrs, Attrs, SessionAttrs, Attrs, Attrs, UserAttrs>;
+export type TestNyx = Nyx<MockAdapter, SessionAttrs, UserAttrs>;
 
 /**
  * Asserts that a nyx-auth result is not an error and not null, and narrows the

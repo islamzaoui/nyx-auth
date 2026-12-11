@@ -36,7 +36,7 @@
  * });
  * ```
  */
-import type { Adapter, AdapterError, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
+import type { Adapter, AdapterError, Attributes, DatabaseSession, DatabaseUser, SessionUpdate, UserUpdate } from "@nyx-auth/core";
 import { getTableName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
@@ -47,20 +47,23 @@ import { createSQLiteAdapter, type SQLiteSessionTable, type SQLiteUserTable } fr
 
 export type { MySQLSessionTable, MySQLUserTable, PgSessionTable, PgUserTable, SQLiteSessionTable, SQLiteUserTable };
 
-type BaseColumnNames = "id" | "userId" | "secretHash" | "createdAt" | "lastVerifiedAt";
+type SessionBaseColumn = "id" | "userId" | "secretHash" | "createdAt" | "lastVerifiedAt";
+type UserBaseColumn = "id";
 
-type UserBaseColumnNames = "id";
+type OmitKeys<T, K extends string> = { [P in keyof T as P extends K ? never : P]: T[P] };
 
-type InferTableSelect<T, Base extends string> = T extends { $inferSelect: infer Select }
-	? { [K in keyof Select as K extends Base ? never : K]: Select[K] }
-	: Record<string, never>;
+/**
+ * Derives the attribute shapes of a drizzle table: every column except the
+ * `Base` ones managed by nyx-auth, as selected (`select`) and as inserted
+ * (`insert`, so defaulted and nullable columns stay optional).
+ */
+type InferAttributes<T extends { $inferSelect: object; $inferInsert: object }, Base extends string> = {
+	select: OmitKeys<T["$inferSelect"], Base>;
+	insert: OmitKeys<T["$inferInsert"], Base>;
+};
 
-type InferTableInsert<T, Base extends string> = T extends { $inferInsert: infer Insert }
-	? { [K in keyof Insert as K extends Base ? never : K]: Insert[K] }
-	: Record<string, never>;
-
-type InferTableAttributes<T> = Attributes<InferTableSelect<T, BaseColumnNames>, InferTableInsert<T, BaseColumnNames>>;
-type InferUserTableAttributes<T> = Attributes<InferTableSelect<T, UserBaseColumnNames>, InferTableInsert<T, UserBaseColumnNames>>;
+type SessionAttributesOf<T extends SQLiteSessionTable | PgSessionTable | MySQLSessionTable> = InferAttributes<T, SessionBaseColumn>;
+type UserAttributesOf<T extends SQLiteUserTable | PgUserTable | MySQLUserTable> = InferAttributes<T, UserBaseColumn>;
 
 type DrizzleAdapterConfig =
 	| {
@@ -87,11 +90,11 @@ type DrizzleAdapterConfig =
  * the constructor — they infer your attribute types from your table
  * definitions.
  *
- * @typeParam A - Session {@link Attributes}, inferred from the session table.
- * @typeParam UA - User {@link Attributes}, inferred from the user table.
+ * @typeParam S - Session {@link Attributes}, inferred from the session table.
+ * @typeParam U - User {@link Attributes}, inferred from the user table.
  */
-export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attributes = Attributes> implements Adapter<A, UA> {
-	private driver: Adapter<A, UA>;
+export class DrizzleAdapter<S extends Attributes = Attributes, U extends Attributes = Attributes> implements Adapter<S, U> {
+	private driver: Adapter<S, U>;
 
 	/**
 	 * Creates a drizzle adapter for the given database and tables.
@@ -107,23 +110,11 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 			throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`);
 		}
 		if (config.dialect === "sqlite") {
-			this.driver = createSQLiteAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as SQLiteSessionTable,
-				config.tables.users as unknown as SQLiteUserTable
-			);
+			this.driver = createSQLiteAdapter<S, U>(config.db, config.tables.sessions, config.tables.users);
 		} else if (config.dialect === "postgres") {
-			this.driver = createPostgresAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as PgSessionTable,
-				config.tables.users as unknown as PgUserTable
-			);
+			this.driver = createPostgresAdapter<S, U>(config.db, config.tables.sessions, config.tables.users);
 		} else {
-			this.driver = createMySQLAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as MySQLSessionTable,
-				config.tables.users as unknown as MySQLUserTable
-			);
+			this.driver = createMySQLAdapter<S, U>(config.db, config.tables.sessions, config.tables.users);
 		}
 	}
 
@@ -149,10 +140,10 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	static sqlite<T extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
 		db: SQLiteAsyncDatabase<any, any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
+	}): DrizzleAdapter<SessionAttributesOf<T>, UserAttributesOf<U>> {
 		return new DrizzleAdapter({ dialect: "sqlite", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
+			SessionAttributesOf<T>,
+			UserAttributesOf<U>
 		>;
 	}
 
@@ -178,10 +169,10 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	static postgres<T extends PgSessionTable, U extends PgUserTable>(config: {
 		db: PgAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
+	}): DrizzleAdapter<SessionAttributesOf<T>, UserAttributesOf<U>> {
 		return new DrizzleAdapter({ dialect: "postgres", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
+			SessionAttributesOf<T>,
+			UserAttributesOf<U>
 		>;
 	}
 
@@ -207,21 +198,15 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	static mysql<T extends MySQLSessionTable, U extends MySQLUserTable>(config: {
 		db: MySqlAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "mysql", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
+	}): DrizzleAdapter<SessionAttributesOf<T>, UserAttributesOf<U>> {
+		return new DrizzleAdapter({ dialect: "mysql", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<SessionAttributesOf<T>, UserAttributesOf<U>>;
 	}
 
-	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]> | AdapterError> {
 		return this.driver.insertSession(session);
 	}
 
-	updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	updateSessionbyId(sessionId: string, session: SessionUpdate<S>): Promise<undefined | AdapterError> {
 		return this.driver.updateSessionbyId(sessionId, session);
 	}
 
@@ -237,15 +222,15 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 		return this.driver.deleteExpiredSessions(olderThan);
 	}
 
-	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]> | AdapterError> {
 		return this.driver.insertUser(user);
 	}
 
-	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null | AdapterError> {
 		return this.driver.findUserById(userId);
 	}
 
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	updateUserbyId(userId: string, user: UserUpdate<U>): Promise<undefined | AdapterError> {
 		return this.driver.updateUserbyId(userId, user);
 	}
 
@@ -255,7 +240,7 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 
 	findSessionWithUserById(
 		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null | AdapterError> {
 		return this.driver.findSessionWithUserById(sessionId);
 	}
 }

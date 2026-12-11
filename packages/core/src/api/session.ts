@@ -23,33 +23,31 @@ const DUMMY_SECRET_HASH = new Uint8Array(32);
  * methods never throw — on failure they return an {@link UnexpectedError}
  * instead. Check with `result instanceof Error`.
  *
- * @typeParam Select - Session attributes as stored in the database.
- * @typeParam Insert - Session attributes accepted when creating a session.
+ * @typeParam S - Session {@link Attributes} of the adapter (`select` as stored, `insert` as accepted on creation).
+ * @typeParam U - User {@link Attributes} of the adapter.
  * @typeParam SessionAttrs - Session attributes exposed to the application.
- * @typeParam UserSelect - User attributes as stored in the database.
  * @typeParam UserAttrs - User attributes exposed to the application.
  */
 export class SessionAPI<
-	Select extends object = object,
-	Insert extends object = object,
-	SessionAttrs extends object = Select,
-	UserSelect extends object = object,
-	UserAttrs extends object = UserSelect,
+	S extends Attributes = Attributes,
+	U extends Attributes = Attributes,
+	SessionAttrs extends object = S["select"],
+	UserAttrs extends object = U["select"],
 > {
-	private readonly adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect, object>>;
+	private readonly adapter: Adapter<S, U>;
 	private readonly inactivityTimeout: TimeSpan;
 	private readonly activityCheckInterval: TimeSpan;
 	private readonly now: () => Date;
-	private readonly mapSessionAttributes: (databaseSessionAttributes: Select) => SessionAttrs;
-	private readonly mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs;
+	private readonly mapSessionAttributes: (databaseSessionAttributes: S["select"]) => SessionAttrs;
+	private readonly mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs;
 
 	constructor(
-		adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect, object>>,
+		adapter: Adapter<S, U>,
 		inactivityTimeout: TimeSpan,
 		activityCheckInterval: TimeSpan,
 		now: () => Date,
-		mapSessionAttributes: (databaseSessionAttributes: Select) => SessionAttrs,
-		mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs
+		mapSessionAttributes: (databaseSessionAttributes: S["select"]) => SessionAttrs,
+		mapUserAttributes: (databaseUserAttributes: U["select"]) => UserAttrs
 	) {
 		this.adapter = adapter;
 		this.inactivityTimeout = inactivityTimeout;
@@ -100,7 +98,7 @@ export class SessionAPI<
 	 * @param attributes - Session attributes to store.
 	 * @returns The session token and value, or an {@link UnexpectedError} on failure.
 	 */
-	async create(userId: string, attributes: Insert): Promise<{ token: string; value: Session<SessionAttrs> } | UnexpectedError> {
+	async create(userId: string, attributes: S["insert"]): Promise<{ token: string; value: Session<SessionAttrs> } | UnexpectedError> {
 		try {
 			const now = this.now();
 
@@ -293,7 +291,7 @@ export class SessionAPI<
 	 * `userId`, `secretHash`, `createdAt`, `lastVerifiedAt`) are ignored.
 	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
 	 */
-	async updateAttributes(sessionId: string, attributes: Partial<Select>): Promise<undefined | UnexpectedError> {
+	async updateAttributes(sessionId: string, attributes: Partial<S["select"]>): Promise<undefined | UnexpectedError> {
 		try {
 			const result = await this.adapter.updateSessionbyId(sessionId, {
 				attributes: stripSessionReservedAttributes(attributes),
@@ -307,7 +305,7 @@ export class SessionAPI<
 		}
 	}
 
-	private async checkSessionExpiry(session: DatabaseSession<Select>, now: Date): Promise<DatabaseSession<Select> | null> {
+	private async checkSessionExpiry(session: DatabaseSession<S["select"]>, now: Date): Promise<DatabaseSession<S["select"]> | null> {
 		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds or throws, so failures are
@@ -328,7 +326,7 @@ export class SessionAPI<
 		void constantTimeEqual(secretHash, DUMMY_SECRET_HASH);
 	}
 
-	private toPublicSession(session: DatabaseSession<Select>, lastVerifiedAt: Date = session.lastVerifiedAt): Session<SessionAttrs> {
+	private toPublicSession(session: DatabaseSession<S["select"]>, lastVerifiedAt: Date = session.lastVerifiedAt): Session<SessionAttrs> {
 		// The mapped attributes are spread first so they can never override the
 		// base fields managed by nyx-auth (id, userId, createdAt, lastVerifiedAt).
 		return {
