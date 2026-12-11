@@ -57,6 +57,8 @@ const uniqueUsers = mysqlTable(
 // empty, disposable database (the tables are dropped and recreated), for example:
 //   docker run --rm -d -p 3306:3306 -e MYSQL_ROOT_PASSWORD=test -e MYSQL_DATABASE=nyx mysql:8.4
 //   MYSQL_URL=mysql://root:test@127.0.0.1:3306/nyx bun test
+// The test database is local and disposable, so allowPublicKeyRetrieval (needed for MySQL 8.4's
+// caching_sha2_password over plain TCP) is acceptable here; do not copy it into production config.
 const url = process.env.MYSQL_URL;
 
 if (!url) {
@@ -64,12 +66,14 @@ if (!url) {
 		test("conformance", () => {});
 	});
 } else {
-	const pool = createPool({ uri: url, timezone: "Z", multipleStatements: true });
-	afterAll(() => pool.end());
+	const promisePool = createPool({ uri: url, timezone: "Z", multipleStatements: true, allowPublicKeyRetrieval: true });
+	// drizzle needs the callback-style pool underneath: only it exposes `config`.
+	const callbackPool = promisePool.pool;
+	afterAll(() => promisePool.end());
 
 	let schema: Promise<unknown> | undefined;
 	async function freshDatabase() {
-		schema ??= pool.query(`
+		schema ??= promisePool.query(`
 			DROP TABLE IF EXISTS sessions, users, unique_users;
 			CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE, nickname VARCHAR(255));
 			CREATE TABLE sessions (
@@ -93,8 +97,8 @@ if (!url) {
 			CREATE UNIQUE INDEX unique_users_username_idx ON unique_users (username);
 		`);
 		await schema;
-		await pool.query("DELETE FROM sessions; DELETE FROM users; DELETE FROM unique_users;");
-		return drizzle({ client: pool });
+		await promisePool.query("DELETE FROM sessions; DELETE FROM users; DELETE FROM unique_users;");
+		return drizzle({ client: callbackPool });
 	}
 
 	runAdapterConformance("mysql", async () => {
@@ -103,7 +107,7 @@ if (!url) {
 			adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users }, uniqueKeys: ["email"] }),
 			reportsViolatedFields: false,
 			countSessions: async () => {
-				const [rows] = await pool.query("SELECT COUNT(*) AS count FROM sessions");
+				const [rows] = await promisePool.query("SELECT COUNT(*) AS count FROM sessions");
 				return Number((rows as { count: number }[])[0]?.count ?? 0);
 			},
 		};
