@@ -1,11 +1,18 @@
 import { tegami } from "tegami";
 import { runCli } from "tegami/cli";
 import { github } from "tegami/plugins/github";
+import { changelogGenerator, releaseNotes } from "./changelog";
+
+const repo = "islamzaoui/nyx-auth";
 
 const paper = tegami({
+	generator: changelogGenerator(repo),
 	plugins: [
 		github({
-			repo: "islamzaoui/nyx-auth",
+			repo,
+			release: {
+				create: releaseNotes(repo),
+			},
 			versionPr: {
 				base: "main",
 			},

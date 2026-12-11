@@ -6,6 +6,7 @@
       "name": "nyx-auth",
       "devDependencies": {
         "@biomejs/biome": "2.5.5",
+        "@types/bun": "catalog:",
         "husky": "9.1.7",
         "lint-staged": "17.2.0",
         "tegami": "1.2.7",

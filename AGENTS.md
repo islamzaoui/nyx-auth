@@ -32,9 +32,7 @@ packages:
   "npm:@nyx-auth/core": minor
 ---
 
-## Add `updateSessionAttributes` method
-
-- Added `updateSessionAttributes(sessionId, attributes)` to `Nyx`
+## feat: add `updateSessionAttributes(sessionId, attributes)` to `Nyx`
 ```
 
 ```md
@@ -43,24 +41,37 @@ packages:
   "npm:@nyx-auth/drizzle-adapter": minor
 ---
 
-## Support partial attribute updates
-
-- Updated `updateSessionById` to merge partial attributes for the new core API
+## feat: merge partial attributes in `updateSessionById` for the new core API
 ```
 
 Use the Package ID form (`"npm:@nyx-auth/core"`) — avoid plain names or `group:` refs, since both can pull in more than one package and reintroduce the duplication problem.
 
-### Bump type via heading
-
-| Heading | Bump |
-|---|---|
-| `#` | major |
-| `##` | minor |
-| `###` | patch |
-
 ### Entry style
 
-`##`/`###` heading + past-tense bullet list:
+Changelogs render as one bullet per change, grouped under `### Major Changes`, `### Minor Changes` and `### Patch Changes`, each linked to its PR. The renderer lives in `scripts/changelog.ts` and is used for both `CHANGELOG.md` and GitHub release notes.
+
+**Every heading is one change** and becomes one bullet. Its depth picks the group (and the bump, if frontmatter doesn't set one):
+
+| Heading | Group / bump |
+|---|---|
+| `#` | Major Changes |
+| `##` | Minor Changes |
+| `###` | Patch Changes |
+
+Write the heading as `type: description`: a lowercase prefix, then a short imperative or present-tense sentence. Use one line per change. Don't add a topic heading that lists several changes as bullets.
+
+| Prefix | Use for |
+|---|---|
+| `breaking:` | a change that needs users to update their code |
+| `feat:` | a new feature |
+| `fix:` | a bug fix |
+| `perf:` | a performance improvement |
+| `chore:` | internal, build or packaging changes users may notice |
+| `docs:` | documentation |
+
+Packages are still `0.x`, so breaking changes are minor bumps: write them as `## breaking: ...`, not `#`. Breaking entries are listed first within their group. Keep the frontmatter bump equal to the highest heading in the file.
+
+Text under a heading is optional. It's indented under the bullet, so use it only for a short clarification or a list of codes or options:
 
 ```md
 ---
@@ -68,17 +79,20 @@ packages:
   "npm:@nyx-auth/core": minor
 ---
 
-## Namespaced API & user management
+## breaking: `nyx.session.invalidate(userId, sessionId)` requires a `userId`
 
-- Reorganized core into namespaced `nyx.session.*` and `nyx.user.*` APIs
-- Added `updateSessionAttributes(sessionId, attributes)` method
-- Fixed `NyxError` to be thrown with a typed `code` for invalid options
+## feat: add `NyxError` with a typed `code` for errors thrown by nyx-auth itself
+
+- `INVALID_OPTIONS`: invalid `Nyx` options
+- `INVALID_TIME_SPAN`: invalid `TimeSpan`
+
+### fix: read the clock after the session lookup in `validateToken`
 ```
 
-Verbs: `Added` (feature), `Fixed` (bug), `Reorganized`/`Renamed` (refactor), `Removed`, `Updated` (docs).
+Don't add PR or commit links yourself. The renderer appends them from the commit that added the file: `(#123)` from a squash-merge subject, otherwise the short hash.
 
 ### Rules
 
 - Frontmatter `packages` lists exactly **one** package — never multiple
-- At least one heading in the body
+- At least one heading in the body; each heading is a single `type: description` change
 - Never edit `.tegami/publish-lock.yaml` or package `CHANGELOG.md` files directly
