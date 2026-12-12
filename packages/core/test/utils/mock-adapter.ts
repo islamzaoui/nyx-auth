@@ -25,6 +25,14 @@ export function expectResult<T>(result: T): NonNullable<T> {
 	return result as NonNullable<T>;
 }
 
+/** The unique user attributes of the mock's users table. Any other key is rejected. */
+const UNIQUE_USER_KEYS = new Set(["email"]);
+
+/** Drops `undefined` values, which mean "not provided" rather than "set to undefined". */
+function definedOnly<T extends object>(values: T): Partial<T> {
+	return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as Partial<T>;
+}
+
 type AdapterOperation =
 	| "insertSession"
 	| "updateSessionById"
@@ -87,12 +95,13 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		this.guard("updateSessionById");
 		const existing = this.sessions.get(sessionId);
 		if (!existing || existing.userId !== userId) return false;
-		const { attributes: patchAttributes, ...patchBase } = session;
-		if (Object.keys(patchBase).length === 0 && Object.keys(patchAttributes ?? {}).length === 0) return false;
+		// `undefined` means "not provided", as in the real adapters, so it is never written.
+		const { attributes: patchAttributes, ...patchBase } = definedOnly(session);
+		if (Object.keys(patchBase).length === 0 && Object.keys(definedOnly(patchAttributes ?? {})).length === 0) return false;
 		this.sessions.set(sessionId, {
 			...existing,
 			...patchBase,
-			attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
+			attributes: { ...existing.attributes, ...definedOnly(patchAttributes ?? {}) },
 		});
 		return true;
 	}
@@ -148,7 +157,9 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 
 	async findUserByUniqueAttribute(key: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
 		this.guard("findUserByUniqueAttribute");
-		if (key === "id") return this.users.get(value as string) ?? null;
+		if (!UNIQUE_USER_KEYS.has(key)) {
+			throw new AdapterError("INVALID_UNIQUE_KEY", `mock: "${key}" is not a unique user attribute`);
+		}
 		for (const user of this.users.values()) {
 			if (user.attributes[key] === value) return user;
 		}
@@ -159,11 +170,14 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		this.guard("updateUserById");
 		const existing = this.users.get(userId);
 		if (!existing) return false;
-		const { attributes: patchAttributes, ...patchBase } = user;
+		const { attributes: patchAttributes, ...patchBase } = definedOnly(user);
+		const attributes = definedOnly(patchAttributes ?? {});
+		// Nothing to write is a no-op, which the adapter contract reports as `false`.
+		if (Object.keys(patchBase).length === 0 && Object.keys(attributes).length === 0) return false;
 		this.users.set(userId, {
 			...existing,
 			...patchBase,
-			attributes: { ...existing.attributes, ...(patchAttributes ?? {}) },
+			attributes: { ...existing.attributes, ...attributes },
 		});
 		return true;
 	}

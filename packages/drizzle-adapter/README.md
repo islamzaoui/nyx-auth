@@ -94,7 +94,8 @@ cannot tell which attributes are unique and `getBy` type-checks any attribute.
 To get that checked at compile time too, pass `uniqueKeys`:
 
 ```ts
-DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email", "username"] });
+const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email", "username"] });
+const nyx = new Nyx({ adapter });
 
 nyx.user.getBy("email", email); // ok, the value is typed from the column
 nyx.user.getBy("nickname", name); // compile error: not a declared unique key
@@ -127,7 +128,7 @@ in a single query and looks up the result by table name, so same-named tables
 
 ## Errors
 
-When a database operation fails, the adapter throws. The error is passed through to the core library and your code unchanged, so catch it where you call `nyx.session.*` or `nyx.user.*`.
+When a database operation fails, the adapter throws. Failures the adapter does not classify propagate unchanged. Classified failures are thrown as an `AdapterError`, with the database error as its `cause`. For user writes, core converts `UNIQUE_VIOLATION` and `ID_COLLISION` into a `NyxError` with the same code, so catch `NyxError` around `nyx.user.create` and `nyx.user.updateAttributes`. Other adapter failures reach your code as `AdapterError`.
 
 `findUserByUniqueAttribute(key, value)` (behind `nyx.user.getBy`) throws an `AdapterError` with code `INVALID_UNIQUE_KEY` for a key that is not a unique, non-primary column of the users table. This includes the primary key and columns that are only part of a composite unique key. If an inserted row cannot be read back, the adapter throws an `AdapterError` with code `INSERT_NOT_RETURNED`. Constructing the adapter with same-named session and user tables, a non-binary `secretHash` column, or a `createdAt`/`lastVerifiedAt` column that does not map to a `Date` throws an `AdapterError` with code `INVALID_OPTIONS`.
 
@@ -185,7 +186,7 @@ export const sessions = sqliteTable(
 );
 ```
 
-`integer({ mode: "timestamp" })` stores whole **seconds**, so the millisecond part of `lastVerifiedAt` is dropped. That is harmless for expiry checks. Use `mode: "timestamp_ms"` to keep milliseconds.
+`integer({ mode: "timestamp" })` stores whole **seconds**, so the millisecond part of `lastVerifiedAt` is dropped. This can expire a session up to a second early: a session refreshed at `00:00:00.900` with a ten-second timeout expires at `00:00:10.000`, 900 ms before the full timeout. Use `mode: "timestamp_ms"` when expiry must be exact to the millisecond.
 
 ### PostgreSQL
 
@@ -246,7 +247,7 @@ Without it, mysql2 uses the machine's local time zone, `lastVerifiedAt` is shift
 ### Foreign key and indexes
 
 - **`ON DELETE CASCADE` on `sessions.userId`.** Sessions whose user row was deleted without cascading can never validate (the join finds no user) and are not cleaned up automatically, so they pile up as orphaned rows.
-- **Index `sessions.userId`.** It is used to list and delete a user's sessions and to join sessions with users. Without it every `validateToken` call and every sign-out scans the table.
+- **Index `sessions.userId`.** It is used to list and delete all of a user's sessions (`listByUserId`, `invalidateAll`). Without it those operations scan the table. Lookups by session id, such as `validateToken` and signing out one session, use the primary key.
 - **Index `sessions.lastVerifiedAt`** if you use `nyx.session.invalidateExpiredSessions`. The sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans and locks the whole table on every run.
 
 ### Unique attributes

@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { getColumns } from "drizzle-orm";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { describeUniqueViolation, isForeignKeyViolation, isSecretHash, isUniqueViolation, normalizeBinary } from "../src/drivers/shared";
+import {
+	describeUniqueViolation,
+	findUniqueAttributeKeys,
+	guardForeignKeyViolation,
+	isForeignKeyViolation,
+	isSecretHash,
+	isUniqueViolation,
+	normalizeBinary,
+} from "../src/drivers/shared";
 
 describe("isSecretHash", () => {
 	test("accepts Uint8Array and Buffer", () => {
@@ -152,5 +160,64 @@ describe("isForeignKeyViolation", () => {
 		expect(isForeignKeyViolation(new Error("boom"))).toBe(false);
 		expect(isForeignKeyViolation(dbError("Cannot delete or update a parent row", { code: "ER_ROW_IS_REFERENCED_2", errno: 1451 }))).toBe(false);
 		expect(isForeignKeyViolation(dbError("duplicate", { code: "23505" }))).toBe(false);
+	});
+});
+
+describe("classification by message", () => {
+	test("does not match a wrapper whose message only repeats a query parameter", () => {
+		const driver = dbError("other failure", { code: "23503" });
+		const wrapper = new Error("Failed query: insert into users values ($1) params: UNIQUE constraint failed", { cause: driver });
+		expect(isUniqueViolation(wrapper)).toBe(false);
+		expect(isForeignKeyViolation(new Error("Failed query params: foreign key constraint fails", { cause: dbError("x", {}) }))).toBe(false);
+	});
+
+	test("still matches the message of the innermost error", () => {
+		const wrapper = new Error("Failed query", { cause: new Error("UNIQUE constraint failed: users.email_address") });
+		expect(isUniqueViolation(wrapper)).toBe(true);
+	});
+});
+
+describe("primary key detection", () => {
+	test("flags a PostgreSQL primary key by its default constraint name when detail is omitted", () => {
+		const error = dbError("duplicate key value violates unique constraint", { code: "23505", constraint: "users_pkey" });
+		expect(describeUniqueViolation(error, columns, "users").primaryKey).toBe(true);
+		expect(describeUniqueViolation(error, columns, "accounts").primaryKey).toBe(false);
+	});
+
+	test("excludes a unique column that is part of a table-level primary key", () => {
+		const keys = findUniqueAttributeKeys({
+			columns: {
+				id: { name: "id", primary: false, isUnique: true },
+				email: { name: "email_address", primary: false, isUnique: true },
+			},
+			indexes: [],
+			uniqueConstraints: [],
+			primaryKeys: [{ columns: [{ name: "id" }] }],
+		});
+		expect([...keys]).toEqual(["email"]);
+	});
+});
+
+describe("guardForeignKeyViolation", () => {
+	const sessionsTable = sqliteTable("sessions", {
+		id: text("id").primaryKey(),
+		userId: text("user_id").notNull(),
+		tenantId: text("tenant_id").notNull(),
+	});
+
+	test("converts a violation of the userId reference", async () => {
+		const error = dbError("insert violates foreign key constraint", {
+			code: "23503",
+			detail: 'Key ("user_id")=(u1) is not present in table "users".',
+		});
+		await expect(guardForeignKeyViolation(sessionsTable, () => Promise.reject(error))).rejects.toMatchObject({ code: "FOREIGN_KEY_VIOLATION" });
+	});
+
+	test("leaves a violation of another reference unchanged", async () => {
+		const error = dbError("insert violates foreign key constraint", {
+			code: "23503",
+			detail: 'Key ("tenant_id")=(t1) is not present in table "tenants".',
+		});
+		await expect(guardForeignKeyViolation(sessionsTable, () => Promise.reject(error))).rejects.toBe(error);
 	});
 });

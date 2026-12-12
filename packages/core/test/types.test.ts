@@ -67,6 +67,15 @@ describe("optional configuration", () => {
 		expectTypeOf(nyx.session.create).parameters.toEqualTypeOf<[userId: string, attributes: { ipAddress?: string | null; secret: string }]>();
 	});
 
+	test("a mapper is required when its exposed attributes have required keys", () => {
+		// @ts-expect-error the user attributes have a required key, so the mapper cannot be omitted
+		new Nyx<typeof adapter, Record<never, never>, { email: string }>({ adapter });
+		new Nyx<typeof adapter, Record<never, never>, { email: string }>({
+			adapter,
+			user: { mapUserAttributes: (attributes) => ({ email: attributes.email }) },
+		});
+	});
+
 	test("validateToken accepts null and undefined", () => {
 		expectTypeOf(nyx.session.validateToken).parameters.toEqualTypeOf<[token: string | null | undefined]>();
 	});

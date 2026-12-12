@@ -30,12 +30,15 @@ export function readSessionCookie(c: Context): string | undefined {
  * CSRF protection for cookie sessions: a state-changing request must come from
  * the same origin as the API. `SameSite=Lax` already blocks most cross-site
  * POSTs, this check also covers same-site subdomains and old browsers.
+ *
+ * Compares the full origin, including the scheme, so `http://` cannot match an
+ * `https://` API.
  */
 export function isSameOrigin(c: Context): boolean {
 	const origin = c.req.header("Origin");
 	if (!origin) return false;
 	try {
-		return new URL(origin).host === new URL(c.req.url).host;
+		return new URL(origin).origin === new URL(c.req.url).origin;
 	} catch {
 		return false;
 	}

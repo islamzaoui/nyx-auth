@@ -97,6 +97,8 @@ export interface UniqueColumnsInput {
 	columns: Record<string, { name: string; primary: boolean; isUnique: boolean }>;
 	indexes: { config: { unique?: boolean; where?: unknown; columns: unknown[] } }[];
 	uniqueConstraints: { columns: { name: string }[] }[];
+	/** Table-level primary keys (`primaryKey({ columns })`), which do not set the column's `primary` flag. */
+	primaryKeys: { columns: { name: string }[] }[];
 }
 
 /**
@@ -122,9 +124,13 @@ export function findUniqueAttributeKeys(input: UniqueColumnsInput): Set<string> 
 		}
 	}
 
+	// A `.unique()` column that is also in a table-level primary key is still the primary key.
+	const primaryColumnNames = new Set(input.primaryKeys.flatMap((primaryKey) => primaryKey.columns.map((column) => column.name)));
+
 	const keys = new Set<string>();
 	for (const [key, column] of Object.entries(input.columns)) {
-		if (!column.primary && (column.isUnique || uniqueColumnNames.has(column.name))) {
+		if (column.primary || primaryColumnNames.has(column.name)) continue;
+		if (column.isUnique || uniqueColumnNames.has(column.name)) {
 			keys.add(key);
 		}
 	}
@@ -211,13 +217,21 @@ function* errorChain(error: unknown): Generator<Error> {
 	}
 }
 
+// Only the innermost error of a chain (the driver's own error) may be matched by
+// message. Wrappers such as drizzle's DrizzleQueryError carry the query parameters
+// in their message, so a parameter containing "UNIQUE constraint failed" must not
+// classify the failure.
+function isInnermost(error: Error): boolean {
+	return !(error.cause instanceof Error);
+}
+
 function matchesUniqueViolation(error: Error): boolean {
 	const { code, extendedCode, errno } = error as DriverErrorFields;
 	if (typeof code === "string" && UNIQUE_VIOLATION_CODES.has(code)) return true;
 	if (typeof extendedCode === "string" && UNIQUE_VIOLATION_CODES.has(extendedCode)) return true;
 	if (typeof extendedCode === "number" && SQLITE_UNIQUE_EXTENDED_CODES.has(extendedCode)) return true;
 	if (typeof errno === "number" && (errno === MYSQL_DUP_ENTRY_ERRNO || SQLITE_UNIQUE_EXTENDED_CODES.has(errno))) return true;
-	return UNIQUE_VIOLATION_MESSAGE.test(error.message);
+	return isInnermost(error) && UNIQUE_VIOLATION_MESSAGE.test(error.message);
 }
 
 function matchesForeignKeyViolation(error: Error): boolean {
@@ -226,7 +240,7 @@ function matchesForeignKeyViolation(error: Error): boolean {
 	if (typeof extendedCode === "string" && FOREIGN_KEY_VIOLATION_CODES.has(extendedCode)) return true;
 	if (typeof extendedCode === "number" && FOREIGN_KEY_VIOLATION_ERRNOS.has(extendedCode)) return true;
 	if (typeof errno === "number" && FOREIGN_KEY_VIOLATION_ERRNOS.has(errno)) return true;
-	return FOREIGN_KEY_VIOLATION_MESSAGE.test(error.message);
+	return isInnermost(error) && FOREIGN_KEY_VIOLATION_MESSAGE.test(error.message);
 }
 
 /**
@@ -278,8 +292,9 @@ export interface UniqueViolationDetails extends ConstraintDetails {
  *
  * @param error - The error thrown by the database, or an error wrapping it.
  * @param columns - The columns of the users table, keyed by attribute name.
+ * @param tableName - The users table name, used to recognize PostgreSQL's default primary key name `<table>_pkey`.
  */
-export function describeUniqueViolation(error: unknown, columns: Record<string, Column>): UniqueViolationDetails {
+export function describeUniqueViolation(error: unknown, columns: Record<string, Column>, tableName?: string): UniqueViolationDetails {
 	const attributeOf = (columnName: string): string => Object.entries(columns).find(([, column]) => column.name === columnName)?.[0] ?? columnName;
 	const details: UniqueViolationDetails = { primaryKey: false };
 
@@ -293,6 +308,8 @@ export function describeUniqueViolation(error: unknown, columns: Record<string, 
 
 		const constraintName = [constraint, constraint_name].find((value): value is string => typeof value === "string" && value.length > 0);
 		if (constraintName) details.constraint = constraintName;
+		// PostgreSQL reports the primary key by name even when it omits `detail`, as with row-level security enabled.
+		if (constraintName && tableName !== undefined && constraintName === `${tableName}_pkey`) details.primaryKey = true;
 
 		// PostgreSQL: `Key (tenant, code)=(t1, c1) already exists.`
 		const pgKey = typeof detail === "string" ? /^Key \((.+?)\)=\(/.exec(detail)?.[1] : undefined;
@@ -342,7 +359,11 @@ export async function guardUniqueViolation<T>(userTable: Table, operation: () =>
 		return await operation();
 	} catch (error) {
 		if (isUniqueViolation(error)) {
-			const { primaryKey, fields, constraint } = describeUniqueViolation(error, getColumns(userTable) as Record<string, Column>);
+			const { primaryKey, fields, constraint } = describeUniqueViolation(
+				error,
+				getColumns(userTable) as Record<string, Column>,
+				getTableName(userTable)
+			);
 			if (primaryKey) {
 				throw new AdapterError("ID_COLLISION", "DrizzleAdapter: the user id is already in use", { cause: error });
 			}
@@ -357,15 +378,35 @@ export async function guardUniqueViolation<T>(userTable: Table, operation: () =>
 }
 
 /**
- * Runs a session insert and converts a foreign key violation (the user does
- * not exist) into an {@link AdapterError} with code `FOREIGN_KEY_VIOLATION`,
- * keeping the database error as its `cause`. Any other error propagates unchanged.
+ * Returns true when PostgreSQL's foreign key detail (`Key (col)=(...) is not
+ * present in table ...`) names a column other than the session's `userId`, so
+ * the violated reference is not the user reference. Drivers that do not report
+ * the column cannot be told apart and return false.
  */
-export async function guardForeignKeyViolation<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+function violatesOtherReference(error: unknown, sessionTable: Table): boolean {
+	const userColumn = (getColumns(sessionTable) as Record<string, Column | undefined>).userId?.name;
+	for (const current of errorChain(error)) {
+		const detail = (current as { detail?: unknown }).detail;
+		if (typeof detail !== "string") continue;
+		const fields = /^Key \((.+?)\)=/.exec(detail)?.[1];
+		if (fields === undefined) continue;
+		const names = fields.split(",").map((name) => name.trim().replace(/^"|"$/g, ""));
+		return userColumn === undefined || !names.includes(userColumn);
+	}
+	return false;
+}
+
+/**
+ * Runs a session insert and converts a foreign key violation of the session's
+ * `userId` reference (the user does not exist) into an {@link AdapterError} with
+ * code `FOREIGN_KEY_VIOLATION`, keeping the database error as its `cause`.
+ * Violations of other references propagate unchanged.
+ */
+export async function guardForeignKeyViolation<T>(sessionTable: Table, operation: () => PromiseLike<T> | T): Promise<T> {
 	try {
 		return await operation();
 	} catch (error) {
-		if (isForeignKeyViolation(error)) {
+		if (isForeignKeyViolation(error) && !violatesOtherReference(error, sessionTable)) {
 			throw new AdapterError("FOREIGN_KEY_VIOLATION", "DrizzleAdapter: the session's user does not exist", { cause: error });
 		}
 		throw error;

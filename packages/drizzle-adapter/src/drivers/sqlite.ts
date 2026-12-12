@@ -102,7 +102,9 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
-		const [row] = await guardForeignKeyViolation(() => this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning().all());
+		const [row] = await guardForeignKeyViolation(this.sessionTable, () =>
+			this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning().all()
+		);
 		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}

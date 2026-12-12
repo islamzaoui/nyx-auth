@@ -49,6 +49,16 @@ export const authRoute = baseFactory
 		}
 
 		const result = await nyx.session.create(user.id, getSessionMeta(c));
+
+		// The password may have changed while it was being verified. The session is
+		// inserted before this re-read, so either the re-read sees the new hash, or a
+		// password change still to come revokes this session, since it runs after the
+		// insert. Both cases are caught by comparing the hash read here with the one verified.
+		const current = await nyx.user.raw.get(user.id);
+		if (current?.attributes.passwordHash !== record.attributes.passwordHash) {
+			await nyx.session.invalidate(user.id, result.value.id);
+			return fail(c, 401, "INVALID_CREDENTIALS", "Invalid username or password");
+		}
 		setSessionCookie(c, result.token);
 
 		return ok(c, "Signed in successfully", { session: toAuthSession(result.value, user), token: result.token });
@@ -99,7 +109,9 @@ export const authRoute = baseFactory
 		await nyx.session.invalidateAll(user.id, { except: sessionId });
 		const result = await nyx.session.rotate(user.id, sessionId);
 		if (!result) {
-			return fail(c, 401, "UNAUTHORIZED", "Session expired");
+			// The password has already changed, so report that rather than a plain failure. A retry with the old password would fail.
+			clearSessionCookie(c);
+			return fail(c, 401, "UNAUTHORIZED", "Password changed, but this session has ended. Sign in again.");
 		}
 		setSessionCookie(c, result.token);
 

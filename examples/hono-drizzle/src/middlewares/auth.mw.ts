@@ -18,7 +18,8 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const auth = baseFactory.createMiddleware(async (c, next) => {
 	c.set("session", null);
 
-	const bearer = c.req.header("Authorization")?.match(/^Bearer (.+)$/)?.[1];
+	// The auth scheme is case-insensitive (RFC 9110); the token itself is not.
+	const bearer = c.req.header("Authorization")?.match(/^bearer (.+)$/i)?.[1];
 	const cookie = bearer ? undefined : readSessionCookie(c);
 	const token = bearer ?? cookie;
 	if (!token) {

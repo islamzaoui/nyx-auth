@@ -1,3 +1,4 @@
+import { HTTPException } from "hono/http-exception";
 import { nyx } from "@/lib/auth/nyx";
 import { baseFactory } from "@/lib/factory";
 import { fail, internalError } from "@/lib/response";
@@ -8,6 +9,10 @@ const app = baseFactory
 	.route("/", indexRoute)
 	.notFound((c) => fail(c, 404, "NOT_FOUND", "Route not found"))
 	.onError((error, c) => {
+		// Client errors thrown by Hono itself (e.g. a malformed JSON body) keep their status.
+		if (error instanceof HTTPException && error.status < 500) {
+			return fail(c, error.status, "VALIDATION_ERROR", error.message || "Invalid request");
+		}
 		return internalError(c, "handle request", error);
 	});
 

@@ -101,7 +101,9 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
-		const [row] = await guardForeignKeyViolation(() => this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning());
+		const [row] = await guardForeignKeyViolation(this.sessionTable, () =>
+			this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning()
+		);
 		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}
@@ -141,10 +143,15 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 
 	async deleteExpiredSessions(options: DeleteExpiredSessionsOptions): Promise<number> {
 		const expired = expiredSessionsCondition(this.sessionTable, options);
+		// The expiry predicate stays on the outer delete too: a row refreshed
+		// after the subquery snapshot is re-checked against its new version.
 		const condition =
 			options.limit === undefined
 				? expired
-				: inArray(this.sessionTable.id, this.db.select({ id: this.sessionTable.id }).from(this.sessionTable).where(expired).limit(options.limit));
+				: and(
+						expired,
+						inArray(this.sessionTable.id, this.db.select({ id: this.sessionTable.id }).from(this.sessionTable).where(expired).limit(options.limit))
+					);
 		const deleted = await this.db.delete(this.sessionTable).where(condition).returning({ id: this.sessionTable.id });
 		return deleted.length;
 	}

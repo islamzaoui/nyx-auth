@@ -106,7 +106,7 @@ const SESSION_TIMEOUT = new TimeSpan(10, "d");
 
 const nyx = new Nyx({ adapter, session: { inactivityTimeout: SESSION_TIMEOUT } });
 
-setCookie(c, "session", token, { httpOnly: true, sameSite: "Lax", path: "/", maxAge: SESSION_TIMEOUT.seconds() });
+setCookie(c, "session", token, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: SESSION_TIMEOUT.seconds() });
 ```
 
 Expired rows are cleaned up with `nyx.session.invalidateExpiredSessions()`. On a

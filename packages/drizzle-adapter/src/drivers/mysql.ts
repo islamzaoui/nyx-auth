@@ -108,14 +108,15 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
-		const row = await guardForeignKeyViolation(() =>
+		// The miss is thrown inside the transaction so it rolls back the insert.
+		const row = await guardForeignKeyViolation(this.sessionTable, () =>
 			this.db.transaction(async (tx) => {
 				await tx.insert(this.sessionTable).values(sessionInsertValues(session));
 				const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
+				if (!inserted) throw insertNotReturned("session");
 				return inserted;
 			})
 		);
-		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}
 
@@ -167,14 +168,15 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
+		// The miss is thrown inside the transaction so it rolls back the insert.
 		const row = await guardUniqueViolation(this.userTable, () =>
 			this.db.transaction(async (tx) => {
 				await tx.insert(this.userTable).values(userInsertValues(user));
 				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
+				if (!inserted) throw insertNotReturned("user");
 				return inserted;
 			})
 		);
-		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
 

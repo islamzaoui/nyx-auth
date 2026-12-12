@@ -68,6 +68,26 @@ export interface NyxOptions<
 }
 
 /**
+ * Requires a mapper whose exposed attribute type has keys. Omitting it would
+ * return `{}` where the type promises required attributes, so it is only
+ * optional when nothing is exposed.
+ */
+type RequiredMappers<TAdapter extends AnyAdapter, SessionAttrs extends object, UserAttrs extends object> = ([keyof SessionAttrs] extends [never]
+	? object
+	: {
+			session: {
+				mapSessionAttributes: (databaseSessionAttributes: InferSessionAttributes<TAdapter>["select"]) => SessionAttrs;
+			};
+		}) &
+	([keyof UserAttrs] extends [never]
+		? object
+		: {
+				user: {
+					mapUserAttributes: (databaseUserAttributes: InferUserAttributes<TAdapter>["select"]) => UserAttrs;
+				};
+			});
+
+/**
  * The main entry point of nyx-auth. Manages sessions and users through a
  * database adapter.
  *
@@ -120,7 +140,7 @@ export class Nyx<
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
 	 * @throws {NyxError} with code `INVALID_OPTIONS` if `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
-	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs>) {
+	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs> & RequiredMappers<TAdapter, SessionAttrs, UserAttrs>) {
 		const inactivityTimeout = options.session?.inactivityTimeout ?? new TimeSpan(10, "d");
 		const activityCheckInterval = options.session?.activityCheckInterval ?? new TimeSpan(1, "h");
 

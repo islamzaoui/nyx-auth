@@ -14,11 +14,6 @@
 		"typecheck": {
 			"dependsOn": ["^typecheck", "build"],
 			"inputs": ["$TURBO_DEFAULT$", "!**/*.md"]
-		},
-		"test": {
-			"dependsOn": ["^build"],
-			"env": ["MYSQL_URL"],
-			"inputs": ["$TURBO_DEFAULT$", "!**/*.md"]
 		}
 	},
 	"globalDependencies": ["package.json", "bunfig.toml", "tsconfig*.json", "biome.json"],
