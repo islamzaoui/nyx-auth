@@ -5,4 +5,4 @@ set -e
 bun install --frozen-lockfile
 bun typecheck
 bun lint
-bun run test
+bun test
