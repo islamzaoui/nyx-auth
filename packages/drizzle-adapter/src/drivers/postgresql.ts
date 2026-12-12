@@ -3,6 +3,7 @@ import { and, type Column, eq, inArray, ne } from "drizzle-orm";
 import { getTableConfig, type PgAsyncDatabase, type PgColumn, type PgTableWithColumns } from "drizzle-orm/pg-core";
 import {
 	expiredSessionsCondition,
+	explicitPrimaryKeyNames,
 	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
@@ -13,6 +14,7 @@ import {
 	sessionInsertValues,
 	sessionUpdateValues,
 	uniqueUserColumns,
+	userForeignKeyNames,
 	userInsertValues,
 	userUpdateValues,
 } from "./shared";
@@ -92,18 +94,25 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 	private readonly userTable: PgUserTable;
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
+	private readonly primaryKeyNames: string[];
+	private readonly sessionUserForeignKeys: string[];
 
 	constructor(db: PgAsyncDatabase<any, any>, sessionTable: PgSessionTable, userTable: PgUserTable, uniqueKeys: readonly string[] | undefined) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
 		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
+		this.primaryKeyNames = explicitPrimaryKeyNames(getTableConfig(userTable).primaryKeys);
+		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys);
+	}
+
+	/** Runs a session insert, converting a missing-user violation, see {@link guardForeignKeyViolation}. */
+	private guardSessionForeignKey<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardForeignKeyViolation(this.sessionTable, operation, this.sessionUserForeignKeys);
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
-		const [row] = await guardForeignKeyViolation(this.sessionTable, () =>
-			this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning()
-		);
+		const [row] = await this.guardSessionForeignKey(() => this.db.insert(this.sessionTable).values(sessionInsertValues(session)).returning());
 		if (!row) throw insertNotReturned("session");
 		return mapRowToSession<S["select"]>(row);
 	}
@@ -166,8 +175,13 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 		return rows.map((row) => mapRowToSession<S["select"]>(row));
 	}
 
+	/** Runs a user write, converting unique violations, see {@link guardUniqueViolation}. */
+	private guardUnique<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardUniqueViolation(this.userTable, operation, this.primaryKeyNames);
+	}
+
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
-		const [row] = await guardUniqueViolation(this.userTable, () => this.db.insert(this.userTable).values(userInsertValues(user)).returning());
+		const [row] = await this.guardUnique(() => this.db.insert(this.userTable).values(userInsertValues(user)).returning());
 		if (!row) throw insertNotReturned("user");
 		return mapRowToUser<U["select"]>(row);
 	}
@@ -187,7 +201,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 		const values = userUpdateValues(user);
 		if (!values) return false;
 
-		const updated = await guardUniqueViolation(this.userTable, () =>
+		const updated = await this.guardUnique(() =>
 			this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).returning({ id: this.userTable.id })
 		);
 		return updated.length > 0;

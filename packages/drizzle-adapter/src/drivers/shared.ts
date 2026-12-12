@@ -102,6 +102,19 @@ export interface UniqueColumnsInput {
 }
 
 /**
+ * The constraint names the database reports for the table's primary key when
+ * they were set explicitly (`primaryKey({ name })`). Without one, the default
+ * name is used instead, see {@link describeUniqueViolation}.
+ */
+export function explicitPrimaryKeyNames(primaryKeys: readonly object[]): string[] {
+	// MySQL and SQLite primary keys carry no name, so only PostgreSQL names are read.
+	return primaryKeys.flatMap((primaryKey) => {
+		const { name } = primaryKey as { name?: unknown };
+		return typeof name === "string" && name.length > 0 ? [name] : [];
+	});
+}
+
+/**
  * Returns the attribute names that can be looked up by a single value: non-primary
  * columns that have a `.unique()` constraint, or are the only column of a unique
  * index or unique constraint. Partial unique indexes and composite unique keys do
@@ -292,11 +305,18 @@ export interface UniqueViolationDetails extends ConstraintDetails {
  *
  * @param error - The error thrown by the database, or an error wrapping it.
  * @param columns - The columns of the users table, keyed by attribute name.
- * @param tableName - The users table name, used to recognize PostgreSQL's default primary key name `<table>_pkey`.
+ * @param tableName - The users table name, used to recognize PostgreSQL's default primary key name `<table>_pkey` when no explicit one is given.
+ * @param primaryKeyNames - The explicitly named primary key constraints of the table, see {@link explicitPrimaryKeyNames}.
  */
-export function describeUniqueViolation(error: unknown, columns: Record<string, Column>, tableName?: string): UniqueViolationDetails {
+export function describeUniqueViolation(
+	error: unknown,
+	columns: Record<string, Column>,
+	tableName?: string,
+	primaryKeyNames: readonly string[] = []
+): UniqueViolationDetails {
 	const attributeOf = (columnName: string): string => Object.entries(columns).find(([, column]) => column.name === columnName)?.[0] ?? columnName;
 	const details: UniqueViolationDetails = { primaryKey: false };
+	const primaryConstraintNames = primaryKeyNames.length > 0 ? primaryKeyNames : tableName === undefined ? [] : [`${tableName}_pkey`];
 
 	for (const current of errorChain(error)) {
 		if (!matchesUniqueViolation(current)) continue;
@@ -308,8 +328,9 @@ export function describeUniqueViolation(error: unknown, columns: Record<string, 
 
 		const constraintName = [constraint, constraint_name].find((value): value is string => typeof value === "string" && value.length > 0);
 		if (constraintName) details.constraint = constraintName;
-		// PostgreSQL reports the primary key by name even when it omits `detail`, as with row-level security enabled.
-		if (constraintName && tableName !== undefined && constraintName === `${tableName}_pkey`) details.primaryKey = true;
+		// The name only decides when the reported columns are unknown (PostgreSQL may omit `detail`, as with
+		// row-level security enabled). A unique constraint that happens to share the name is judged by its columns.
+		const namedPrimaryKey = constraintName !== undefined && primaryConstraintNames.includes(constraintName);
 
 		// PostgreSQL: `Key (tenant, code)=(t1, c1) already exists.`
 		const pgKey = typeof detail === "string" ? /^Key \((.+?)\)=\(/.exec(detail)?.[1] : undefined;
@@ -332,12 +353,11 @@ export function describeUniqueViolation(error: unknown, columns: Record<string, 
 		}
 		const primaryColumns = Object.entries(columns).filter(([, column]) => column.primary);
 		const { fields } = details;
-		if (
-			fields &&
-			fields.length > 0 &&
-			fields.length === primaryColumns.length &&
-			fields.every((field) => primaryColumns.some(([key]) => key === field))
-		) {
+		if (fields && fields.length > 0) {
+			if (fields.length === primaryColumns.length && fields.every((field) => primaryColumns.some(([key]) => key === field))) {
+				details.primaryKey = true;
+			}
+		} else if (namedPrimaryKey) {
 			details.primaryKey = true;
 		}
 		break;
@@ -354,7 +374,11 @@ export function describeUniqueViolation(error: unknown, columns: Record<string, 
  *
  * Any other error propagates unchanged.
  */
-export async function guardUniqueViolation<T>(userTable: Table, operation: () => PromiseLike<T> | T): Promise<T> {
+export async function guardUniqueViolation<T>(
+	userTable: Table,
+	operation: () => PromiseLike<T> | T,
+	primaryKeyNames: readonly string[] = []
+): Promise<T> {
 	try {
 		return await operation();
 	} catch (error) {
@@ -362,7 +386,8 @@ export async function guardUniqueViolation<T>(userTable: Table, operation: () =>
 			const { primaryKey, fields, constraint } = describeUniqueViolation(
 				error,
 				getColumns(userTable) as Record<string, Column>,
-				getTableName(userTable)
+				getTableName(userTable),
+				primaryKeyNames
 			);
 			if (primaryKey) {
 				throw new AdapterError("ID_COLLISION", "DrizzleAdapter: the user id is already in use", { cause: error });
@@ -377,21 +402,49 @@ export async function guardUniqueViolation<T>(userTable: Table, operation: () =>
 	}
 }
 
+/** The parts of a drizzle foreign key definition needed to find the user reference. */
+export interface ForeignKeyLike {
+	getName(): string;
+	reference(): { columns: { name: string }[] };
+}
+
 /**
- * Returns true when PostgreSQL's foreign key detail (`Key (col)=(...) is not
- * present in table ...`) names a column other than the session's `userId`, so
- * the violated reference is not the user reference. Drivers that do not report
- * the column cannot be told apart and return false.
+ * Returns the names of the session table's foreign keys that reference the
+ * `userId` column, as the database reports them in a violation's `constraint`.
+ * Empty when the schema declares no such foreign key.
  */
-function violatesOtherReference(error: unknown, sessionTable: Table): boolean {
+export function userForeignKeyNames(sessionTable: Table, foreignKeys: readonly ForeignKeyLike[]): string[] {
+	const userColumn = (getColumns(sessionTable) as Record<string, Column | undefined>).userId?.name;
+	if (userColumn === undefined) return [];
+	return foreignKeys
+		.filter((foreignKey) => foreignKey.reference().columns.some((column) => column.name === userColumn))
+		.map((foreignKey) => foreignKey.getName());
+}
+
+/**
+ * Returns true when the error shows that a reference other than the session's
+ * `userId` was violated:
+ *
+ * - PostgreSQL's detail (`Key (col)=(...) is not present in table ...`) names a
+ *   column other than `userId`.
+ * - Without a detail, the reported constraint name is not one of the `userId`
+ *   foreign keys. Only checked when the schema declares such a foreign key.
+ *
+ * Drivers that report neither cannot be told apart and return false.
+ */
+function violatesOtherReference(error: unknown, sessionTable: Table, userForeignKeys: readonly string[]): boolean {
 	const userColumn = (getColumns(sessionTable) as Record<string, Column | undefined>).userId?.name;
 	for (const current of errorChain(error)) {
-		const detail = (current as { detail?: unknown }).detail;
-		if (typeof detail !== "string") continue;
-		const fields = /^Key \((.+?)\)=/.exec(detail)?.[1];
-		if (fields === undefined) continue;
-		const names = fields.split(",").map((name) => name.trim().replace(/^"|"$/g, ""));
-		return userColumn === undefined || !names.includes(userColumn);
+		const { detail, constraint, constraint_name } = current as { detail?: unknown; constraint?: unknown; constraint_name?: unknown };
+		const fields = typeof detail === "string" ? /^Key \((.+?)\)=/.exec(detail)?.[1] : undefined;
+		if (fields !== undefined) {
+			const names = fields.split(",").map((name) => name.trim().replace(/^"|"$/g, ""));
+			return userColumn === undefined || !names.includes(userColumn);
+		}
+		const constraintName = [constraint, constraint_name].find((value): value is string => typeof value === "string" && value.length > 0);
+		if (constraintName !== undefined && userForeignKeys.length > 0) {
+			return !userForeignKeys.includes(constraintName);
+		}
 	}
 	return false;
 }
@@ -401,12 +454,18 @@ function violatesOtherReference(error: unknown, sessionTable: Table): boolean {
  * `userId` reference (the user does not exist) into an {@link AdapterError} with
  * code `FOREIGN_KEY_VIOLATION`, keeping the database error as its `cause`.
  * Violations of other references propagate unchanged.
+ *
+ * @param userForeignKeys - The names from {@link userForeignKeyNames}, used when the database reports a constraint name but no detail.
  */
-export async function guardForeignKeyViolation<T>(sessionTable: Table, operation: () => PromiseLike<T> | T): Promise<T> {
+export async function guardForeignKeyViolation<T>(
+	sessionTable: Table,
+	operation: () => PromiseLike<T> | T,
+	userForeignKeys: readonly string[] = []
+): Promise<T> {
 	try {
 		return await operation();
 	} catch (error) {
-		if (isForeignKeyViolation(error) && !violatesOtherReference(error, sessionTable)) {
+		if (isForeignKeyViolation(error) && !violatesOtherReference(error, sessionTable, userForeignKeys)) {
 			throw new AdapterError("FOREIGN_KEY_VIOLATION", "DrizzleAdapter: the session's user does not exist", { cause: error });
 		}
 		throw error;

@@ -3,6 +3,7 @@ import { and, type Column, eq, ne } from "drizzle-orm";
 import { getTableConfig, type MySqlAsyncDatabase, type MySqlColumn, type MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import {
 	expiredSessionsCondition,
+	explicitPrimaryKeyNames,
 	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
@@ -13,6 +14,7 @@ import {
 	sessionInsertValues,
 	sessionUpdateValues,
 	uniqueUserColumns,
+	userForeignKeyNames,
 	userInsertValues,
 	userUpdateValues,
 } from "./shared";
@@ -91,6 +93,8 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 	private readonly userTable: MySQLUserTable;
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
+	private readonly primaryKeyNames: string[];
+	private readonly sessionUserForeignKeys: string[];
 
 	constructor(
 		db: MySqlAsyncDatabase<any, any>,
@@ -102,6 +106,13 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
 		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
+		this.primaryKeyNames = explicitPrimaryKeyNames(getTableConfig(userTable).primaryKeys);
+		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys);
+	}
+
+	/** Runs a session insert, converting a missing-user violation, see {@link guardForeignKeyViolation}. */
+	private guardSessionForeignKey<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardForeignKeyViolation(this.sessionTable, operation, this.sessionUserForeignKeys);
 	}
 
 	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
@@ -109,7 +120,7 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
 		// The miss is thrown inside the transaction so it rolls back the insert.
-		const row = await guardForeignKeyViolation(this.sessionTable, () =>
+		const row = await this.guardSessionForeignKey(() =>
 			this.db.transaction(async (tx) => {
 				await tx.insert(this.sessionTable).values(sessionInsertValues(session));
 				const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
@@ -167,9 +178,14 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		return rows.map((row) => mapRowToSession<S["select"]>(row));
 	}
 
+	/** Runs a user write, converting unique violations, see {@link guardUniqueViolation}. */
+	private guardUnique<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardUniqueViolation(this.userTable, operation, this.primaryKeyNames);
+	}
+
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
 		// The miss is thrown inside the transaction so it rolls back the insert.
-		const row = await guardUniqueViolation(this.userTable, () =>
+		const row = await this.guardUnique(() =>
 			this.db.transaction(async (tx) => {
 				await tx.insert(this.userTable).values(userInsertValues(user));
 				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
@@ -195,7 +211,7 @@ class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Ad
 		const values = userUpdateValues(user);
 		if (!values) return false;
 
-		const result = await guardUniqueViolation(this.userTable, () => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
+		const result = await this.guardUnique(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
 		return affectedRows(result) > 0;
 	}
 

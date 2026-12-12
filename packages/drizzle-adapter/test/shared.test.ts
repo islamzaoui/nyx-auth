@@ -1,14 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { getColumns } from "drizzle-orm";
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { getTableConfig, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
 	describeUniqueViolation,
+	explicitPrimaryKeyNames,
 	findUniqueAttributeKeys,
 	guardForeignKeyViolation,
 	isForeignKeyViolation,
 	isSecretHash,
 	isUniqueViolation,
 	normalizeBinary,
+	userForeignKeyNames,
 } from "../src/drivers/shared";
 
 describe("isSecretHash", () => {
@@ -184,6 +186,26 @@ describe("primary key detection", () => {
 		expect(describeUniqueViolation(error, columns, "accounts").primaryKey).toBe(false);
 	});
 
+	test("judges a unique constraint named like the primary key by its reported columns", () => {
+		const error = dbError("duplicate key value violates unique constraint", {
+			code: "23505",
+			constraint: "users_pkey",
+			detail: "Key (email_address)=(a@b.c) already exists.",
+		});
+		expect(describeUniqueViolation(error, columns, "users").primaryKey).toBe(false);
+	});
+
+	test("uses an explicitly named primary key instead of the default name", () => {
+		const named = dbError("duplicate key value violates unique constraint", { code: "23505", constraint: "users_id_pk" });
+		expect(describeUniqueViolation(named, columns, "users", ["users_id_pk"]).primaryKey).toBe(true);
+		const defaultName = dbError("duplicate key value violates unique constraint", { code: "23505", constraint: "users_pkey" });
+		expect(describeUniqueViolation(defaultName, columns, "users", ["users_id_pk"]).primaryKey).toBe(false);
+	});
+
+	test("explicitPrimaryKeyNames keeps only the names that were set", () => {
+		expect(explicitPrimaryKeyNames([{ name: "users_id_pk", columns: [] }, { columns: [] }])).toEqual(["users_id_pk"]);
+	});
+
 	test("excludes a unique column that is part of a table-level primary key", () => {
 		const keys = findUniqueAttributeKeys({
 			columns: {
@@ -211,6 +233,37 @@ describe("guardForeignKeyViolation", () => {
 			detail: 'Key ("user_id")=(u1) is not present in table "users".',
 		});
 		await expect(guardForeignKeyViolation(sessionsTable, () => Promise.reject(error))).rejects.toMatchObject({ code: "FOREIGN_KEY_VIOLATION" });
+	});
+
+	test("converts a name-only violation of a declared userId foreign key", async () => {
+		const users = sqliteTable("users", { id: text("id").primaryKey() });
+		const sessions = sqliteTable("sessions", {
+			id: text("id").primaryKey(),
+			userId: text("user_id")
+				.notNull()
+				.references(() => users.id),
+		});
+		const names = userForeignKeyNames(sessions, getTableConfig(sessions).foreignKeys);
+		expect(names).toEqual(["sessions_user_id_users_id_fk"]);
+		const error = dbError("insert violates foreign key constraint", { code: "23503", constraint: "sessions_user_id_users_id_fk" });
+		await expect(guardForeignKeyViolation(sessions, () => Promise.reject(error), names)).rejects.toMatchObject({ code: "FOREIGN_KEY_VIOLATION" });
+	});
+
+	test("leaves a name-only violation of another constraint unchanged", async () => {
+		const users = sqliteTable("users", { id: text("id").primaryKey() });
+		const tenants = sqliteTable("tenants", { id: text("id").primaryKey() });
+		const sessions = sqliteTable("sessions", {
+			id: text("id").primaryKey(),
+			userId: text("user_id")
+				.notNull()
+				.references(() => users.id),
+			tenantId: text("tenant_id")
+				.notNull()
+				.references(() => tenants.id),
+		});
+		const names = userForeignKeyNames(sessions, getTableConfig(sessions).foreignKeys);
+		const error = dbError("insert violates foreign key constraint", { code: "23503", constraint: "sessions_tenant_id_tenants_id_fk" });
+		await expect(guardForeignKeyViolation(sessions, () => Promise.reject(error), names)).rejects.toBe(error);
 	});
 
 	test("leaves a violation of another reference unchanged", async () => {

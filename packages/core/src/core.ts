@@ -11,7 +11,7 @@ import { TimeSpan } from "./time-span";
  * @typeParam SessionAttrs - Attributes exposed to the application via `session.mapSessionAttributes`. Inferred from its return type; none when the mapper is omitted.
  * @typeParam UserAttrs - Attributes exposed to the application via `user.mapUserAttributes`. Inferred from its return type; none when the mapper is omitted.
  */
-export interface NyxOptions<
+interface NyxOptionsBase<
 	TAdapter extends AnyAdapter = Adapter,
 	SessionAttrs extends object = Record<never, never>,
 	UserAttrs extends object = Record<never, never>,
@@ -88,6 +88,17 @@ type RequiredMappers<TAdapter extends AnyAdapter, SessionAttrs extends object, U
 			});
 
 /**
+ * The options accepted by {@link Nyx}. The mappers are required exactly when
+ * the attribute types they produce have keys, so a typed `NyxOptions` variable
+ * accepts the same configurations as an inline object literal.
+ */
+export type NyxOptions<
+	TAdapter extends AnyAdapter = Adapter,
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
+> = NyxOptionsBase<TAdapter, SessionAttrs, UserAttrs> & RequiredMappers<TAdapter, SessionAttrs, UserAttrs>;
+
+/**
  * The main entry point of nyx-auth. Manages sessions and users through a
  * database adapter.
  *
@@ -140,7 +151,7 @@ export class Nyx<
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
 	 * @throws {NyxError} with code `INVALID_OPTIONS` if `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
-	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs> & RequiredMappers<TAdapter, SessionAttrs, UserAttrs>) {
+	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs>) {
 		const inactivityTimeout = options.session?.inactivityTimeout ?? new TimeSpan(10, "d");
 		const activityCheckInterval = options.session?.activityCheckInterval ?? new TimeSpan(1, "h");
 
