@@ -1,5 +1,5 @@
 {
-	"$schema": "https://turborepo.dev/schema.json",
+	"$schema": "./node_modules/turbo/schema.json",
 	"ui": "tui",
 	"tasks": {
 		"dev": {
@@ -8,12 +8,12 @@
 		},
 		"build": {
 			"dependsOn": ["^build"],
-			"inputs": ["src/**/*.ts"],
+			"inputs": ["$TURBO_DEFAULT$", "!test/**", "!**/*.md", "!CHANGELOG.md"],
 			"outputs": ["dist/**"]
 		},
 		"typecheck": {
 			"dependsOn": ["^typecheck", "build"],
-			"inputs": ["**/*.ts"]
+			"inputs": ["$TURBO_DEFAULT$", "!**/*.md"]
 		}
 	},
 	"globalDependencies": ["package.json", "bunfig.toml", "tsconfig*.json", "biome.json"],

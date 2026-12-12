@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { Nyx, UnexpectedError } from "../../src";
-import { MockAdapter, type TestNyx } from "../utils/mock-adapter";
+import { AdapterError, Nyx, NyxError } from "../../src";
+import { expectResult, MockAdapter } from "../utils/mock-adapter";
 
-function createNyx(adapter: MockAdapter, createId: () => string = () => "generated-id"): TestNyx {
+function createNyx(adapter: MockAdapter, createId: () => string = () => "generated-id") {
 	return new Nyx({
 		adapter,
 		session: {
@@ -25,6 +25,66 @@ async function seedSession(adapter: MockAdapter, id: string, userId: string) {
 		attributes: {},
 	});
 }
+
+describe("nyx.user.getBy", () => {
+	test("finds a user by a unique attribute and returns the mapped shape", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
+		const nyx = createNyx(adapter);
+
+		const user = await nyx.user.getBy("email", "a@b.c");
+		expect(user).toEqual({ id: "user-1", email: "a@b.c" });
+	});
+
+	test("nyx.user.raw.getBy returns the stored attributes, including hidden ones", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
+		const nyx = createNyx(adapter);
+
+		const record = expectResult(await nyx.user.raw.getBy("email", "a@b.c"));
+		expect(record).toEqual({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
+	});
+
+	test("nyx.user.raw.getBy returns null when no user matches", async () => {
+		const adapter = new MockAdapter();
+		const nyx = createNyx(adapter);
+
+		expect(await nyx.user.raw.getBy("email", "a@b.c")).toBeNull();
+	});
+
+	test("returns null when no user matches", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
+		const nyx = createNyx(adapter);
+
+		expect(await nyx.user.getBy("email", "missing@b.c")).toBeNull();
+	});
+
+	test("throws the adapter error on adapter failure", async () => {
+		const adapter = new MockAdapter();
+		adapter.fail("findUserByUniqueAttribute");
+		const nyx = createNyx(adapter);
+
+		await expect(nyx.user.getBy("email", "a@b.c")).rejects.toThrow("mock failure");
+	});
+});
+
+describe("nyx.user.raw.get", () => {
+	test("returns the stored user with every attribute", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "secret" } });
+		const nyx = createNyx(adapter);
+
+		expect(expectResult(await nyx.user.raw.get("user-1"))).toEqual({
+			id: "user-1",
+			attributes: { email: "a@b.c", passwordHash: "secret" },
+		});
+	});
+
+	test("returns null for an unknown id", async () => {
+		expect(await createNyx(new MockAdapter()).user.raw.get("missing")).toBeNull();
+	});
+});
 
 describe("nyx.user.create", () => {
 	test("stores attributes and returns only the mapped shape", async () => {
@@ -57,13 +117,12 @@ describe("nyx.user.create", () => {
 		expect(result).toEqual({ id: "generated-id", email: "a@b.c" });
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws the adapter error when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		adapter.fail("insertUser");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.user.create({ email: "a@b.c" });
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.user.create({ email: "a@b.c" })).rejects.toThrow("mock failure");
 	});
 });
 
@@ -84,13 +143,12 @@ describe("nyx.user.get", () => {
 		expect(await nyx.user.get("missing")).toBeNull();
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws the adapter error when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		adapter.fail("findUserById");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.user.get("user-1");
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.user.get("user-1")).rejects.toThrow("mock failure");
 	});
 });
 
@@ -101,7 +159,7 @@ describe("nyx.user.updateAttributes", () => {
 		const nyx = createNyx(adapter);
 
 		const result = await nyx.user.updateAttributes("user-1", { email: "new@b.c", id: "spoofed" });
-		expect(result).toBeUndefined();
+		expect(result).toBe(true);
 
 		const stored = adapter.users.get("user-1");
 		expect(stored).toBeDefined();
@@ -109,13 +167,12 @@ describe("nyx.user.updateAttributes", () => {
 		expect(stored?.id).toBe("user-1");
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws the adapter error when the adapter fails", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("updateUserbyId");
+		adapter.fail("updateUserById");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.user.updateAttributes("user-1", { email: "new@b.c" });
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.user.updateAttributes("user-1", { email: "new@b.c" })).rejects.toThrow("mock failure");
 	});
 });
 
@@ -128,7 +185,22 @@ describe("nyx.user.delete", () => {
 		const nyx = createNyx(adapter);
 
 		const result = await nyx.user.delete("user-1");
-		expect(result).toBeUndefined();
+		expect(result).toBe(true);
+		expect(adapter.users.has("user-1")).toBe(false);
+		expect(adapter.sessions.size).toBe(0);
+	});
+
+	test("deletes sessions created while the user was being deleted", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: {} });
+		const nyx = createNyx(adapter);
+		const deleteUserById = adapter.deleteUserById.bind(adapter);
+		adapter.deleteUserById = async (userId) => {
+			await seedSession(adapter, "late-session", userId);
+			return deleteUserById(userId);
+		};
+
+		await nyx.user.delete("user-1");
 		expect(adapter.users.has("user-1")).toBe(false);
 		expect(adapter.sessions.size).toBe(0);
 	});
@@ -140,22 +212,66 @@ describe("nyx.user.delete", () => {
 		adapter.fail("deleteSessionsByUserId");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.user.delete("user-1");
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.user.delete("user-1")).rejects.toThrow("mock failure");
 		expect(adapter.users.has("user-1")).toBe(true);
 		expect(adapter.sessions.has("session-1")).toBe(true);
 	});
 
-	test("returns UnexpectedError when deleting the user fails", async () => {
+	test("throws the adapter error when deleting the user fails", async () => {
 		const adapter = new MockAdapter();
 		await adapter.insertUser({ id: "user-1", attributes: {} });
 		await seedSession(adapter, "session-1", "user-1");
 		adapter.fail("deleteUserById");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.user.delete("user-1");
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.user.delete("user-1")).rejects.toThrow("mock failure");
 		expect(adapter.users.has("user-1")).toBe(true);
 		expect(adapter.sessions.size).toBe(0);
+	});
+});
+
+describe("adapter errors", () => {
+	test("are thrown to the caller unchanged", async () => {
+		const adapter = new MockAdapter();
+		adapter.fail("findUserById");
+		const nyx = createNyx(adapter);
+
+		const error = await nyx.user.get("user-1").then(
+			() => undefined,
+			(caught: unknown) => caught
+		);
+		expect(error).toEqual(new Error("mock failure for findUserById"));
+	});
+});
+
+describe("nyx.user unique violations", () => {
+	test("create maps an adapter UNIQUE_VIOLATION to a NyxError and keeps the cause", async () => {
+		const adapter = new MockAdapter();
+		const cause = new AdapterError("UNIQUE_VIOLATION", "duplicate");
+		adapter.insertUser = () => Promise.reject(cause);
+		const nyx = createNyx(adapter);
+
+		const error = await nyx.user.create({ email: "a@b.c", passwordHash: "x" }).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(NyxError);
+		expect((error as NyxError).code).toBe("UNIQUE_VIOLATION");
+		expect((error as NyxError).cause).toBe(cause);
+	});
+
+	test("updateAttributes maps an adapter UNIQUE_VIOLATION to a NyxError", async () => {
+		const adapter = new MockAdapter();
+		adapter.updateUserById = () => Promise.reject(new AdapterError("UNIQUE_VIOLATION", "duplicate"));
+		const nyx = createNyx(adapter);
+
+		const error = await nyx.user.updateAttributes("user-1", { email: "a@b.c" }).catch((caught: unknown) => caught);
+		expect((error as NyxError).code).toBe("UNIQUE_VIOLATION");
+	});
+
+	test("other adapter errors propagate unchanged", async () => {
+		const adapter = new MockAdapter();
+		const failure = new Error("boom");
+		adapter.insertUser = () => Promise.reject(failure);
+		const nyx = createNyx(adapter);
+
+		await expect(nyx.user.create({ email: "a@b.c", passwordHash: "x" })).rejects.toBe(failure);
 	});
 });

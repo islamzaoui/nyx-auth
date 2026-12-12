@@ -1,0 +1,198 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit config for nyx-auth (public repo -> "Open source" plan: Team-level
+# features, per-repo hourly rate limits, 100-300 files per review).
+# Repos with fewer than 10 stars may need a manual "@coderabbitai review".
+# Keep instructions free of backticks: they can break the review process.
+#
+# Branch protection on main (ruleset "protect-main") is enforced by GitHub, not by
+# this file: no deletion or force-push, linear history, squash-only merges, the
+# "ci" check must pass (strict), and review threads must be resolved before merge.
+# CodeRabbit's own check is named "CodeRabbit"; it does not satisfy the "ci" check.
+
+language: en-US
+tone_instructions: "Direct and concise. Flag real bugs, security and API-contract issues first; skip style nits that Biome already enforces."
+early_access: false
+enable_free_tier: true
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  review_status: true
+  review_details: false
+  commit_status: true
+  fail_commit_status: false
+  collapse_walkthrough: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  assess_linked_issues: true
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+  in_progress_fortune: false
+  poem: false
+  abort_on_close: true
+  enable_prompt_for_ai_agents: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+    base_branches:
+      - "^main$"
+      - "^refactor/.*$"
+      - "^feat/.*$"
+      - "^fix/.*$"
+    ignore_title_keywords:
+      - "WIP"
+      - "DO NOT MERGE"
+      - "chore(release)"
+    ignore_usernames:
+      - "dependabot[bot]"
+      - "renovate[bot]"
+
+  # Generated, vendored or machine-written files: never review them.
+  path_filters:
+    - "!**/dist/**"
+    - "!**/.turbo/**"
+    - "!**/node_modules/**"
+    - "!**/*.tsbuildinfo"
+    - "!bun.lock"
+    - "!**/CHANGELOG.md"
+    - "!.tegami/publish-lock.yaml"
+    - "!examples/**/migrations/**"
+    - "!docs/review.md"
+
+  path_instructions:
+    - path: "packages/core/src/**"
+      instructions: |
+        This is the security-sensitive core of a session/auth library. Review for:
+        - Token handling: session tokens must be generated with a CSPRNG, only a hash may be stored, comparisons must be constant-time, and secrets must never be logged or put in error messages.
+        - Session semantics: sessions are sliding (inactivity timeout only, there is intentionally no absolute lifetime). validateToken returns a fresh flag and the app owns the cookie. Flag changes that contradict this.
+        - Time handling: clock reads and expiry comparisons (off-by-one, reading the clock before the lookup, mixing ms and s).
+        - Errors: failures thrown by the library must be NyxError with a typed code; adapter failures are AdapterError. Do not leak raw driver errors.
+        - Public API: any change to exported types or signatures from index.ts or adapter.ts is a potential breaking change (packages are 0.x, so breaking means a minor bump and needs a changelog entry).
+        - The package must stay runtime-agnostic with zero runtime dependencies and be tree-shakeable (sideEffects false).
+    - path: "packages/drizzle-adapter/src/**"
+      instructions: |
+        Drizzle adapter for sqlite, postgresql and mysql. Review for:
+        - Behavior parity across all three dialects (returning clauses, DELETE with LIMIT, boolean/affected-row detection, date handling).
+        - Error mapping: unique, primary-key and foreign-key violations must map to the right AdapterError code (UNIQUE_VIOLATION with fields/constraint, ID_COLLISION, FOREIGN_KEY_VIOLATION) for every driver, including driver-specific error shapes and wrapped causes.
+        - Table and column validation of user-supplied Drizzle tables, and SQL built only through Drizzle (no string-concatenated SQL).
+        - Atomicity: multi-step operations such as rotation and invalidateAll with except must not leave partial state or race.
+        - Drizzle is on a 1.0 release candidate; flag use of deprecated or unstable APIs.
+    - path: "packages/*/test/**"
+      instructions: |
+        Tests run with bun test. Check that new behavior has both a success and a failure case, that expiry and time-based logic uses controlled clocks instead of real sleeps, and that the adapter conformance suite (conformance.ts) is extended when adapter contract behavior changes so every dialect is covered. Do not ask for tests of trivial type-only code.
+    - path: "examples/**"
+      instructions: |
+        Example app (Hono + Drizzle). It is documentation by code: it must show secure practices (httpOnly, secure, sameSite cookies, re-setting the cookie when the session is fresh, no secrets committed). Flag insecure patterns even if they are only examples.
+    - path: ".tegami/*.md"
+      instructions: |
+        Changelog entries follow AGENTS.md. Verify: frontmatter lists exactly ONE package using the Package ID form (for example npm:@nyx-auth/core); at least one heading; every heading is one change written as "type: description" with a lowercase prefix from breaking, feat, fix, perf, chore, docs; heading depth matches the bump (# major, ## minor, ### patch); breaking changes use ## because packages are 0.x; the frontmatter bump equals the highest heading. Do not suggest PR or commit links.
+    - path: "scripts/**"
+      instructions: |
+        Release tooling (Tegami changelog renderer). Check for correctness of changelog and release-note rendering and robustness against malformed input. Do not suggest editing publish-lock.yaml or CHANGELOG.md by hand.
+    - path: ".github/workflows/**"
+      instructions: |
+        Check least-privilege permissions, pinned or trusted actions, no secret exposure to pull requests from forks, and that the publish workflow cannot run on untrusted input. CI must keep running typecheck, lint and tests including the MySQL 8.4 service.
+    - path: "**/package.json"
+      instructions: |
+        Check exports map and types paths stay consistent with the build output, that new dependencies are justified (core must stay dependency-free), and that dependency versions use the workspace catalog where one exists.
+    - path: "**/README.md"
+      instructions: |
+        Docs must match the actual public API (names, signatures, error codes, defaults). Flag examples that would not compile or that show insecure usage.
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      # main only accepts squash merges, so this title becomes the commit subject
+      # that the changelog renderer reads for the PR number.
+      requirements: "Conventional-commit style: type: short description, where type is one of feat, fix, perf, chore, docs, refactor, test, ci, build, breaking. The title becomes the squash-merge commit subject, so keep it short, imperative and without a trailing PR number."
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+    custom_checks:
+      - name: "Changelog entry"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          If the PR changes the public behavior, API, or fixes a bug in anything under packages/core/src or packages/drizzle-adapter/src, there must be a new file under .tegami/ describing it. Pass when no user-facing package code changed (tests, docs, CI, examples only) or when a .tegami entry is present. Fail otherwise.
+      - name: "No secrets or token leakage"
+        mode: error
+        uses_linked_issues: false
+        instructions: |
+          Fail if the diff adds hardcoded credentials, real connection strings, or code that logs, returns in errors, or persists a raw session token (only a hash may be stored).
+
+  finishing_touches:
+    unit_tests:
+      enabled: true
+    simplify:
+      enabled: false
+
+  tools:
+    # Project tooling: Biome lints/formats everything except markdown.
+    biome:
+      enabled: true
+    github-checks:
+      enabled: true
+    gitleaks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    yamllint:
+      enabled: true
+    ast-grep:
+      enabled: true
+    # Not relevant to this TypeScript-only repo, or duplicates Biome / noisy on changelogs.
+    eslint:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    shellcheck:
+      enabled: false
+    ruff:
+      enabled: false
+    hadolint:
+      enabled: false
+
+chat:
+  auto_reply: true
+  art: false
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+  learnings:
+    scope: local
+  pull_requests:
+    scope: local
+  issues:
+    scope: local
+
+code_generation:
+  unit_tests:
+    path_instructions:
+      - path: "packages/**"
+        instructions: "Use bun:test, mirror the existing test layout under each package test directory, and extend the adapter conformance suite for adapter behavior."
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false

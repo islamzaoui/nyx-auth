@@ -1,139 +1,55 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
-import { eq, getTableName, lte } from "drizzle-orm";
-import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
-import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser, DeleteExpiredSessionsOptions, SessionUpdate, UserUpdate } from "@nyx-auth/core";
+import { and, type Column, eq, ne } from "drizzle-orm";
+import { getTableConfig, type MySqlAsyncDatabase, type MySqlColumn, type MySqlTableWithColumns } from "drizzle-orm/mysql-core";
+import {
+	expiredSessionsCondition,
+	guardForeignKeyViolation,
+	guardUniqueViolation,
+	insertNotReturned,
+	mapJoinedRow,
+	mapRowToSession,
+	mapRowToUser,
+	type PrimaryKeyInfo,
+	primaryKeyInfo,
+	resolveUniqueColumn,
+	sessionInsertValues,
+	sessionUpdateValues,
+	uniqueUserColumns,
+	userForeignKeyNames,
+	userInsertValues,
+	userUpdateValues,
+} from "./shared";
 
-type AttributeColumn<T> = MySqlColumn<
+/** A non-null column holding `Data`, as required of the base columns. */
+type NotNullColumn<Data> = MySqlColumn<
 	{
 		dataType: any;
-		notNull: boolean;
+		notNull: true;
 		hasDefault: boolean;
-		data: T;
+		data: Data;
 		driverParam: any;
 		name: any;
 		tableName: any;
 		enumValues: any;
-		isPrimaryKey: boolean;
-		isAutoincrement: boolean;
-		hasRuntimeDefault: boolean;
+		isPrimaryKey: any;
+		isAutoincrement: any;
+		hasRuntimeDefault: any;
 		generated: any;
 		identity: any;
 	},
 	any
 >;
 
-type BaseColumns = {
-	id: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	userId: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	secretHash: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Uint8Array;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	createdAt: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	lastVerifiedAt: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type SessionColumns = {
+	id: NotNullColumn<string>;
+	userId: NotNullColumn<string>;
+	secretHash: NotNullColumn<Uint8Array>;
+	createdAt: NotNullColumn<Date>;
+	lastVerifiedAt: NotNullColumn<Date>;
 };
 
-type UserBaseColumns = {
-	id: MySqlColumn<
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
+type UserColumns = {
+	id: NotNullColumn<string>;
 };
 
 /**
@@ -142,12 +58,10 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type MySQLSessionTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLSessionTable = MySqlTableWithColumns<{
 	dialect: "mysql";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: SessionColumns;
 	schema: any;
 	name: any;
 }>;
@@ -157,209 +71,165 @@ export type MySQLSessionTable<A extends Record<string, any> = Record<never, neve
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type MySQLUserTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLUserTable = MySqlTableWithColumns<{
 	dialect: "mysql";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: UserColumns;
 	schema: any;
 	name: any;
 }>;
 
-export function createMySQLAdapter<A extends Attributes, UA extends Attributes>(
+export function createMySQLAdapter<S extends Attributes, U extends Attributes>(
 	db: MySqlAsyncDatabase<any, any>,
 	sessionTable: MySQLSessionTable,
-	userTable: MySQLUserTable
-): Adapter<A, UA> {
-	return new MySQLCoreAdapter<A, UA>(db, sessionTable, userTable);
+	userTable: MySQLUserTable,
+	uniqueKeys: readonly string[] | undefined
+): Adapter<S, U> {
+	return new MySQLCoreAdapter<S, U>(db, sessionTable, userTable, uniqueKeys);
 }
 
-class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
-	private db: MySqlAsyncDatabase<any, any>;
-	private sessionTable: MySQLSessionTable;
-	private userTable: MySQLUserTable;
+class MySQLCoreAdapter<S extends Attributes, U extends Attributes> implements Adapter<S, U> {
+	private readonly db: MySqlAsyncDatabase<any, any>;
+	private readonly sessionTable: MySQLSessionTable;
+	private readonly userTable: MySQLUserTable;
+	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
+	private readonly uniqueUserColumns: Map<string, Column>;
+	private readonly primaryKey: PrimaryKeyInfo;
+	private readonly sessionUserForeignKeys: string[];
 
-	constructor(db: MySqlAsyncDatabase<any, any>, sessionTable: MySQLSessionTable, userTable: MySQLUserTable) {
+	constructor(
+		db: MySqlAsyncDatabase<any, any>,
+		sessionTable: MySQLSessionTable,
+		userTable: MySQLUserTable,
+		uniqueKeys: readonly string[] | undefined
+	) {
 		this.db = db;
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
+		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
+		this.primaryKey = primaryKeyInfo(getTableConfig(userTable).primaryKeys);
+		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys);
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	/** Runs a session insert, converting a missing-user violation, see {@link guardForeignKeyViolation}. */
+	private guardSessionForeignKey<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardForeignKeyViolation(this.sessionTable, operation, this.sessionUserForeignKeys);
+	}
+
+	async insertSession(session: DatabaseSession<S["insert"]>): Promise<DatabaseSession<S["select"]>> {
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
-		return this.db
-			.transaction(async (tx) => {
-				await tx.insert(this.sessionTable).values({
-					id: session.id,
-					userId: session.userId,
-					secretHash: session.secretHash,
-					createdAt: session.createdAt,
-					lastVerifiedAt: session.lastVerifiedAt,
-					...stripSessionReservedAttributes(session.attributes),
-				});
+		// The miss is thrown inside the transaction so it rolls back the insert.
+		const row = await this.guardSessionForeignKey(() =>
+			this.db.transaction(async (tx) => {
+				await tx.insert(this.sessionTable).values(sessionInsertValues(session));
 				const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
-				if (!inserted) {
-					throw new Error("Failed to retrieve inserted session");
-				}
+				if (!inserted) throw insertNotReturned("session");
 				return inserted;
 			})
-			.then((row) => mapRowToSession<A["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+		);
+		return mapRowToSession<S["select"]>(row);
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
-		const values: Record<string, unknown> = {
-			...stripSessionReservedAttributes(session.attributes),
-		};
-		if (session.secretHash !== undefined) values.secretHash = session.secretHash;
-		if (session.createdAt !== undefined) values.createdAt = session.createdAt;
-		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
+	async updateSessionById(userId: string, sessionId: string, session: SessionUpdate<S>): Promise<boolean> {
+		const values = sessionUpdateValues(session);
+		if (!values) return false;
 
-		if (Object.keys(values).length === 0) return undefined;
-
-		return this.db
+		// mysql2 connects with CLIENT_FOUND_ROWS, so `affectedRows` counts
+		// matched rows. Drivers that only report changed rows return `false`
+		// when every written value was already stored.
+		const result = await this.db
 			.update(this.sessionTable)
 			.set(values)
-			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+			.where(and(eq(this.sessionTable.id, sessionId), eq(this.sessionTable.userId, userId)));
+		return affectedRows(result) > 0;
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
-		return this.db
+	async deleteSessionById(userId: string, sessionId: string): Promise<boolean> {
+		const result = await this.db.delete(this.sessionTable).where(and(eq(this.sessionTable.id, sessionId), eq(this.sessionTable.userId, userId)));
+		return affectedRows(result) > 0;
+	}
+
+	async deleteSessionsByUserId(userId: string, options?: { exceptSessionId?: string }): Promise<boolean> {
+		const result = await this.db
 			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.id, sessionId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.where(
+				and(
+					eq(this.sessionTable.userId, userId),
+					options?.exceptSessionId === undefined ? undefined : ne(this.sessionTable.id, options.exceptSessionId)
+				)
+			);
+		return affectedRows(result) > 0;
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
-		return this.db
-			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.userId, userId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+	async deleteExpiredSessions(options: DeleteExpiredSessionsOptions): Promise<number> {
+		const query = this.db.delete(this.sessionTable).where(expiredSessionsCondition(this.sessionTable, options));
+		const result = await (options.limit === undefined ? query : query.limit(options.limit));
+		return affectedRows(result);
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
-		return this.db
-			.delete(this.sessionTable)
-			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
-			.then((result) => affectedRows(result))
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+	async findSessionById(sessionId: string): Promise<DatabaseSession<S["select"]> | null> {
+		const [row] = await this.db.select().from(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).limit(1);
+		return row ? mapRowToSession<S["select"]>(row) : null;
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
-		return this.db
-			.transaction(async (tx) => {
-				await tx.insert(this.userTable).values({
-					id: user.id,
-					...stripUserReservedAttributes(user.attributes),
-				});
+	async findSessionsByUserId(userId: string): Promise<DatabaseSession<S["select"]>[]> {
+		const rows = await this.db.select().from(this.sessionTable).where(eq(this.sessionTable.userId, userId));
+		return rows.map((row) => mapRowToSession<S["select"]>(row));
+	}
+
+	/** Runs a user write, converting unique violations, see {@link guardUniqueViolation}. */
+	private guardUnique<T>(operation: () => PromiseLike<T> | T): Promise<T> {
+		return guardUniqueViolation(this.userTable, operation, this.primaryKey);
+	}
+
+	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
+		// The miss is thrown inside the transaction so it rolls back the insert.
+		const row = await this.guardUnique(() =>
+			this.db.transaction(async (tx) => {
+				await tx.insert(this.userTable).values(userInsertValues(user));
 				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
-				if (!inserted) {
-					throw new Error("Failed to retrieve inserted user");
-				}
+				if (!inserted) throw insertNotReturned("user");
 				return inserted;
 			})
-			.then((row) => mapRowToUser<UA["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+		);
+		return mapRowToUser<U["select"]>(row);
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
-		return this.db
-			.select()
-			.from(this.userTable)
-			.where(eq(this.userTable.id, userId))
-			.limit(1)
-			.then(([row]) => {
-				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+	async findUserById(userId: string): Promise<DatabaseUser<U["select"]> | null> {
+		const [row] = await this.db.select().from(this.userTable).where(eq(this.userTable.id, userId)).limit(1);
+		return row ? mapRowToUser<U["select"]>(row) : null;
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
-		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return undefined;
-
-		return this.db
-			.update(this.userTable)
-			.set(values)
-			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
+	async findUserByUniqueAttribute(key: string, value: unknown): Promise<DatabaseUser<U["select"]> | null> {
+		const column = resolveUniqueColumn(this.uniqueUserColumns, key);
+		const [row] = await this.db.select().from(this.userTable).where(eq(column, value)).limit(1);
+		return row ? mapRowToUser<U["select"]>(row) : null;
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
-		return this.db
-			.delete(this.userTable)
-			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
+	async updateUserById(userId: string, user: UserUpdate<U>): Promise<boolean> {
+		const values = userUpdateValues(user);
+		if (!values) return false;
+
+		const result = await this.guardUnique(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)));
+		return affectedRows(result) > 0;
 	}
 
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
-		return this.db
+	async deleteUserById(userId: string): Promise<boolean> {
+		const result = await this.db.delete(this.userTable).where(eq(this.userTable.id, userId));
+		return affectedRows(result) > 0;
+	}
+
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<S["select"]>; user: DatabaseUser<U["select"]> } | null> {
+		const [row] = await this.db
 			.select()
 			.from(this.sessionTable)
 			.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
 			.where(eq(this.sessionTable.id, sessionId))
-			.limit(1)
-			.then((rows) => {
-				const [row] = rows as Record<string, Record<string, unknown>>[];
-				if (!row) return null;
-
-				const sessionTableName = getTableName(this.sessionTable);
-				const userTableName = getTableName(this.userTable);
-
-				const sessionRow = row[sessionTableName];
-				const userRow = row[userTableName];
-				if (!sessionRow || !userRow) return null;
-
-				// Fail closed: a misconfigured (non-binary) secretHash column can
-				// never match a real secret, so treat the session as invalid. This
-				// keeps "existing session with bad hash" indistinguishable from
-				// "session not found", which an error path would otherwise expose.
-				if (!isSecretHash(sessionRow.secretHash)) {
-					return null;
-				}
-
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
-
-				return { session: dbSession, user: dbUser };
-			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			.limit(1);
+		return mapJoinedRow<S["select"], U["select"]>(row, this.sessionTable, this.userTable);
 	}
-}
-
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
-	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
-	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
-		attributes: attributes as A,
-	};
-}
-
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
-	const { id, ...attributes } = row;
-	return {
-		id,
-		attributes: attributes as A,
-	};
 }
 
 // MySQL drivers report affected rows differently: the mysql2 driver returns a

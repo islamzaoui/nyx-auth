@@ -1,8 +1,9 @@
 {
 	"name": "@nyx-auth/core",
-	"description": "The core library for nyx-auth. Provides the essential session management functionality",
+	"description": "The core library for nyx-auth. Provides the essential session and user management functionality",
 	"version": "0.2.0",
 	"type": "module",
+	"sideEffects": false,
 	"files": [
 		"dist",
 		"CHANGELOG.md"
@@ -14,6 +15,12 @@
 			"import": {
 				"types": "./dist/index.d.ts",
 				"default": "./dist/index.js"
+			}
+		},
+		"./adapter": {
+			"import": {
+				"types": "./dist/adapter.d.ts",
+				"default": "./dist/adapter.js"
 			}
 		},
 		"./package.json": "./package.json"
@@ -34,13 +41,14 @@
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsc --build --noEmit",
+		"test": "bun test"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:",
 		"bunup": "catalog:"
 	},
-	"peerDependencies": {
-		"typescript": "catalog:"
+	"engines": {
+		"node": ">=20"
 	}
 }

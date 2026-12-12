@@ -3,9 +3,7 @@
 	"compilerOptions": {
 		"declaration": true,
 		"isolatedDeclarations": true,
-		"paths": {
-			"@/*": ["./src/*"]
-		}
+		"types": ["bun"]
 	},
 	"include": ["src"],
 	"exclude": ["node_modules", "dist"]

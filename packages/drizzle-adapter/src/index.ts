@@ -13,6 +13,9 @@
  * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm
  * ```
  *
+ * `DrizzleAdapter.sqlite`, `.postgres` and `.mysql` return a plain
+ * {@link "@nyx-auth/core"!Adapter}, so there is no adapter class to construct.
+ *
  * ### SQLite example
  *
  * ```ts
@@ -36,97 +39,62 @@
  * });
  * ```
  */
-import type { Adapter, AdapterError, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
-import { getTableName } from "drizzle-orm";
+import type { Adapter } from "@nyx-auth/core";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
 import { createMySQLAdapter, type MySQLSessionTable, type MySQLUserTable } from "./drivers/mysql";
 import { createPostgresAdapter, type PgSessionTable, type PgUserTable } from "./drivers/postgresql";
+import { assertTables } from "./drivers/shared";
 import { createSQLiteAdapter, type SQLiteSessionTable, type SQLiteUserTable } from "./drivers/sqlite";
 
 export type { MySQLSessionTable, MySQLUserTable, PgSessionTable, PgUserTable, SQLiteSessionTable, SQLiteUserTable };
 
-type BaseColumnNames = "id" | "userId" | "secretHash" | "createdAt" | "lastVerifiedAt";
+type SessionBaseColumn = "id" | "userId" | "secretHash" | "createdAt" | "lastVerifiedAt";
+type UserBaseColumn = "id";
 
-type UserBaseColumnNames = "id";
-
-type InferTableSelect<T, Base extends string> = T extends { $inferSelect: infer Select }
-	? { [K in keyof Select as K extends Base ? never : K]: Select[K] }
-	: Record<string, never>;
-
-type InferTableInsert<T, Base extends string> = T extends { $inferInsert: infer Insert }
-	? { [K in keyof Insert as K extends Base ? never : K]: Insert[K] }
-	: Record<string, never>;
-
-type InferTableAttributes<T> = Attributes<InferTableSelect<T, BaseColumnNames>, InferTableInsert<T, BaseColumnNames>>;
-type InferUserTableAttributes<T> = Attributes<InferTableSelect<T, UserBaseColumnNames>, InferTableInsert<T, UserBaseColumnNames>>;
-
-type DrizzleAdapterConfig =
-	| {
-			dialect: "sqlite";
-			db: SQLiteAsyncDatabase<any, any, any>;
-			tables: { sessions: SQLiteSessionTable; users: SQLiteUserTable };
-	  }
-	| {
-			dialect: "postgres";
-			db: PgAsyncDatabase<any, any>;
-			tables: { sessions: PgSessionTable; users: PgUserTable };
-	  }
-	| {
-			dialect: "mysql";
-			db: MySqlAsyncDatabase<any, any>;
-			tables: { sessions: MySQLSessionTable; users: MySQLUserTable };
-	  };
+type OmitKeys<T, K extends string> = { [P in keyof T as P extends K ? never : P]: T[P] };
 
 /**
- * A Drizzle ORM {@link Adapter} for nyx-auth.
- *
- * Use the static factories {@link DrizzleAdapter.sqlite},
- * {@link DrizzleAdapter.postgres} and {@link DrizzleAdapter.mysql} instead of
- * the constructor — they infer your attribute types from your table
- * definitions.
- *
- * @typeParam A - Session {@link Attributes}, inferred from the session table.
- * @typeParam UA - User {@link Attributes}, inferred from the user table.
+ * Derives the attribute shapes of a drizzle table: every column except the
+ * `Base` ones managed by nyx-auth, as selected (`select`) and as inserted
+ * (`insert`, so defaulted and nullable columns stay optional).
  */
-export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attributes = Attributes> implements Adapter<A, UA> {
-	private driver: Adapter<A, UA>;
+type InferAttributes<T extends { $inferSelect: object; $inferInsert: object }, Base extends string> = {
+	select: OmitKeys<T["$inferSelect"], Base>;
+	insert: OmitKeys<T["$inferInsert"], Base>;
+};
 
-	/**
-	 * Creates a drizzle adapter for the given database and tables.
-	 *
-	 * Prefer the static factories ({@link DrizzleAdapter.sqlite},
-	 * {@link DrizzleAdapter.postgres}, {@link DrizzleAdapter.mysql}), which
-	 * infer the session and user attribute types from your table definitions.
-	 *
-	 * @param config - The dialect, database instance and tables to use.
-	 */
-	constructor(config: DrizzleAdapterConfig) {
-		if (getTableName(config.tables.sessions) === getTableName(config.tables.users)) {
-			throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`);
-		}
-		if (config.dialect === "sqlite") {
-			this.driver = createSQLiteAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as SQLiteSessionTable,
-				config.tables.users as unknown as SQLiteUserTable
-			);
-		} else if (config.dialect === "postgres") {
-			this.driver = createPostgresAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as PgSessionTable,
-				config.tables.users as unknown as PgUserTable
-			);
-		} else {
-			this.driver = createMySQLAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as MySQLSessionTable,
-				config.tables.users as unknown as MySQLUserTable
-			);
-		}
-	}
+type SessionAttributesOf<T extends SQLiteSessionTable | PgSessionTable | MySQLSessionTable> = InferAttributes<T, SessionBaseColumn> & {
+	unique: string;
+};
 
+/** The attribute names of a user table that can be declared unique: every column but the primary `id`. */
+type UserAttributeKey<T extends { $inferSelect: object }> = Exclude<keyof T["$inferSelect"] & string, UserBaseColumn>;
+
+type UserAttributesOf<T extends SQLiteUserTable | PgUserTable | MySQLUserTable, Unique extends string> = InferAttributes<T, UserBaseColumn> & {
+	unique: Unique;
+};
+
+/**
+ * Drizzle ORM adapters for nyx-auth. Pick the factory matching your
+ * database; each infers the session and user attribute types from your table
+ * definitions and returns an {@link Adapter} to pass to `new Nyx({ adapter })`.
+ *
+ * Which user attributes are unique is inferred from your table definition at
+ * runtime (`.unique()`, single-column unique indexes and constraints), and
+ * `nyx.user.getBy` rejects any other key with `INVALID_UNIQUE_KEY`. Drizzle's
+ * column types do not record uniqueness, so the compiler cannot know it. To
+ * make `getBy` reject other keys at compile time too, pass `uniqueKeys` (for
+ * example `["email", "username"]`): only those keys are then accepted, and each
+ * is checked against the table definition, throwing if it is not a unique,
+ * non-primary column.
+ *
+ * Every factory throws an {@link "@nyx-auth/core"!AdapterError} with code
+ * `INVALID_OPTIONS` if both tables have the same name, if `secretHash` is not
+ * a binary column, or if `createdAt` / `lastVerifiedAt` do not map to a `Date`.
+ */
+export const DrizzleAdapter = {
 	/**
 	 * Creates a SQLite adapter. The session and user attribute types are
 	 * inferred from your table definitions.
@@ -141,20 +109,25 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	 * const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
 	 * ```
 	 *
-	 * @param config - The database instance and session/user tables.
+	 * @param config - The database instance, the session/user tables and the unique user attributes.
 	 * @typeParam T - The session table type.
 	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @typeParam K - The unique user attribute names, inferred from `uniqueKeys` (every attribute when omitted).
+	 * @returns An {@link Adapter} typed to the tables' attributes.
 	 */
-	static sqlite<T extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
+	sqlite<T extends SQLiteSessionTable, U extends SQLiteUserTable, const K extends UserAttributeKey<U> = UserAttributeKey<U>>(config: {
 		db: SQLiteAsyncDatabase<any, any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "sqlite", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
-	}
+		uniqueKeys?: readonly K[];
+	}): Adapter<SessionAttributesOf<T>, UserAttributesOf<U, K>> {
+		assertTables(config.tables.sessions, config.tables.users);
+		return createSQLiteAdapter<SessionAttributesOf<T>, UserAttributesOf<U, K>>(
+			config.db,
+			config.tables.sessions,
+			config.tables.users,
+			config.uniqueKeys
+		);
+	},
 
 	/**
 	 * Creates a PostgreSQL adapter. The session and user attribute types are
@@ -170,20 +143,25 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	 * const adapter = DrizzleAdapter.postgres({ db, tables: { sessions, users } });
 	 * ```
 	 *
-	 * @param config - The database instance and session/user tables.
+	 * @param config - The database instance, the session/user tables and the unique user attributes.
 	 * @typeParam T - The session table type.
 	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @typeParam K - The unique user attribute names, inferred from `uniqueKeys` (every attribute when omitted).
+	 * @returns An {@link Adapter} typed to the tables' attributes.
 	 */
-	static postgres<T extends PgSessionTable, U extends PgUserTable>(config: {
+	postgres<T extends PgSessionTable, U extends PgUserTable, const K extends UserAttributeKey<U> = UserAttributeKey<U>>(config: {
 		db: PgAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "postgres", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
-	}
+		uniqueKeys?: readonly K[];
+	}): Adapter<SessionAttributesOf<T>, UserAttributesOf<U, K>> {
+		assertTables(config.tables.sessions, config.tables.users);
+		return createPostgresAdapter<SessionAttributesOf<T>, UserAttributesOf<U, K>>(
+			config.db,
+			config.tables.sessions,
+			config.tables.users,
+			config.uniqueKeys
+		);
+	},
 
 	/**
 	 * Creates a MySQL adapter. The session and user attribute types are
@@ -199,63 +177,23 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 	 * const adapter = DrizzleAdapter.mysql({ db, tables: { sessions, users } });
 	 * ```
 	 *
-	 * @param config - The database instance and session/user tables.
+	 * @param config - The database instance, the session/user tables and the unique user attributes.
 	 * @typeParam T - The session table type.
 	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @typeParam K - The unique user attribute names, inferred from `uniqueKeys` (every attribute when omitted).
+	 * @returns An {@link Adapter} typed to the tables' attributes.
 	 */
-	static mysql<T extends MySQLSessionTable, U extends MySQLUserTable>(config: {
+	mysql<T extends MySQLSessionTable, U extends MySQLUserTable, const K extends UserAttributeKey<U> = UserAttributeKey<U>>(config: {
 		db: MySqlAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "mysql", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
-	}
-
-	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
-		return this.driver.insertSession(session);
-	}
-
-	updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
-		return this.driver.updateSessionbyId(sessionId, session);
-	}
-
-	deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
-		return this.driver.deleteSessionById(sessionId);
-	}
-
-	deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
-		return this.driver.deleteSessionsByUserId(userId);
-	}
-
-	deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
-		return this.driver.deleteExpiredSessions(olderThan);
-	}
-
-	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
-		return this.driver.insertUser(user);
-	}
-
-	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
-		return this.driver.findUserById(userId);
-	}
-
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
-		return this.driver.updateUserbyId(userId, user);
-	}
-
-	deleteUserById(userId: string): Promise<undefined | AdapterError> {
-		return this.driver.deleteUserById(userId);
-	}
-
-	findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
-		return this.driver.findSessionWithUserById(sessionId);
-	}
-}
+		uniqueKeys?: readonly K[];
+	}): Adapter<SessionAttributesOf<T>, UserAttributesOf<U, K>> {
+		assertTables(config.tables.sessions, config.tables.users);
+		return createMySQLAdapter<SessionAttributesOf<T>, UserAttributesOf<U, K>>(
+			config.db,
+			config.tables.sessions,
+			config.tables.users,
+			config.uniqueKeys
+		);
+	},
+} as const;

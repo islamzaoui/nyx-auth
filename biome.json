@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.5.5/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
 	"root": true,
 	"vcs": {
 		"enabled": true,
@@ -8,7 +8,8 @@
 		"defaultBranch": "main"
 	},
 	"files": {
-		"ignoreUnknown": false
+		"ignoreUnknown": false,
+		"includes": ["**", "!**/*.md"]
 	},
 	"formatter": {
 		"enabled": true,

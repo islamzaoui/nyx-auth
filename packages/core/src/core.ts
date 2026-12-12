@@ -1,29 +1,24 @@
-import type { Adapter, Attributes } from "./adapter";
+import type { Adapter, AnyAdapter, InferSessionAttributes, InferUserAttributes } from "./adapter";
 import { SessionAPI } from "./api/session";
 import { UserAPI } from "./api/user";
+import { NyxError } from "./errors";
 import { TimeSpan } from "./time-span";
 
 /**
  * Configuration options for the {@link Nyx} instance.
  *
- * @typeParam SessionSelect - Attributes stored on the session table, as selected from the database.
- * @typeParam SessionInsert - Attributes accepted when creating a session.
- * @typeParam SessionAttrs - Attributes exposed to the application via {@link NyxOptions.session.mapSessionAttributes}. Defaults to `SessionSelect`.
- * @typeParam UserSelect - Attributes stored on the user table, as selected from the database.
- * @typeParam UserInsert - Attributes accepted when creating a user.
- * @typeParam UserAttrs - Attributes exposed to the application via {@link NyxOptions.user.mapUserAttributes}. Defaults to `UserSelect`.
+ * @typeParam TAdapter - The adapter type. Session and user attribute types are inferred from it.
+ * @typeParam SessionAttrs - Attributes exposed to the application via `session.mapSessionAttributes`. Inferred from its return type; none when the mapper is omitted.
+ * @typeParam UserAttrs - Attributes exposed to the application via `user.mapUserAttributes`. Inferred from its return type; none when the mapper is omitted.
  */
-export interface NyxOptions<
-	SessionSelect extends object = object,
-	SessionInsert extends object = object,
-	SessionAttrs extends object = SessionSelect,
-	UserSelect extends object = object,
-	UserInsert extends object = object,
-	UserAttrs extends object = UserSelect,
+interface NyxOptionsBase<
+	TAdapter extends AnyAdapter = Adapter,
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
 > {
 	/** The database adapter used to persist sessions and users. */
-	adapter: Adapter<Attributes<SessionSelect, SessionInsert>, Attributes<UserSelect, UserInsert>>;
-	session: {
+	adapter: TAdapter;
+	session?: {
 		/**
 		 * How long a session stays valid after its last verified activity.
 		 *
@@ -37,28 +32,24 @@ export interface NyxOptions<
 		 */
 		activityCheckInterval?: TimeSpan;
 		/**
-		 * Returns the current time used for expiry checks, creation
-		 * timestamps and `lastVerifiedAt` refresh.
-		 *
-		 * Session expiry is wall-clock based, so the default reads the
-		 * system clock. Override this in tests to control time
-		 * deterministically instead of sleeping against the real clock.
-		 *
-		 * @defaultValue `() => new Date()`
-		 */
-		now?: () => Date;
-		/**
 		 * Maps the session attributes stored in the database to the attributes
 		 * exposed to the application.
 		 *
 		 * Use this to strip sensitive columns (e.g. IP address, device name)
 		 * from the values returned by {@link SessionAPI#validateToken}.
+		 *
+		 * @defaultValue `() => ({})`, which exposes no attributes
 		 */
-		mapSessionAttributes: (databaseSessionAttributes: SessionSelect) => SessionAttrs;
+		mapSessionAttributes?: (databaseSessionAttributes: InferSessionAttributes<TAdapter>["select"]) => SessionAttrs;
 	};
-	user: {
+	user?: {
 		/**
 		 * Generates the id for new users.
+		 *
+		 * `crypto.randomUUID()` is a random UUIDv4. Time-ordered ids such as
+		 * UUIDv7 (`Bun.randomUUIDv7()`, or the `uuidv7` package) keep new rows
+		 * together in a B-tree primary key index and are worth considering for
+		 * large user tables.
 		 *
 		 * @defaultValue `() => crypto.randomUUID()`
 		 */
@@ -69,10 +60,43 @@ export interface NyxOptions<
 		 *
 		 * Use this to strip sensitive columns (e.g. password hash) from the
 		 * values returned by the user API.
+		 *
+		 * @defaultValue `() => ({})`, which exposes no attributes
 		 */
-		mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs;
+		mapUserAttributes?: (databaseUserAttributes: InferUserAttributes<TAdapter>["select"]) => UserAttrs;
 	};
 }
+
+/**
+ * Requires a mapper whose exposed attribute type has keys. Omitting it would
+ * return `{}` where the type promises required attributes, so it is only
+ * optional when nothing is exposed.
+ */
+type RequiredMappers<TAdapter extends AnyAdapter, SessionAttrs extends object, UserAttrs extends object> = ([keyof SessionAttrs] extends [never]
+	? object
+	: {
+			session: {
+				mapSessionAttributes: (databaseSessionAttributes: InferSessionAttributes<TAdapter>["select"]) => SessionAttrs;
+			};
+		}) &
+	([keyof UserAttrs] extends [never]
+		? object
+		: {
+				user: {
+					mapUserAttributes: (databaseUserAttributes: InferUserAttributes<TAdapter>["select"]) => UserAttrs;
+				};
+			});
+
+/**
+ * The options accepted by {@link Nyx}. The mappers are required exactly when
+ * the attribute types they produce have keys, so a typed `NyxOptions` variable
+ * accepts the same configurations as an inline object literal.
+ */
+export type NyxOptions<
+	TAdapter extends AnyAdapter = Adapter,
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
+> = NyxOptionsBase<TAdapter, SessionAttrs, UserAttrs> & RequiredMappers<TAdapter, SessionAttrs, UserAttrs>;
 
 /**
  * The main entry point of nyx-auth. Manages sessions and users through a
@@ -85,7 +109,7 @@ export interface NyxOptions<
  * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
  *
  * export const nyx = new Nyx({
- * 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+ * 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users }, uniqueKeys: ["email"] }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,
@@ -98,60 +122,55 @@ export interface NyxOptions<
  * 	},
  * });
  * ```
+ *
+ * Both mappers are optional. Without them no session or user attributes are
+ * exposed, which is the safe default.
  */
 export class Nyx<
-	SessionSelect extends object = object,
-	SessionInsert extends object = object,
-	SessionAttrs extends object = SessionSelect,
-	UserSelect extends object = object,
-	UserInsert extends object = object,
-	UserAttrs extends object = UserSelect,
+	TAdapter extends AnyAdapter = Adapter,
+	SessionAttrs extends object = Record<never, never>,
+	UserAttrs extends object = Record<never, never>,
 > {
 	/**
 	 * The session API. Create, validate, invalidate and update sessions.
 	 *
 	 * Access the inferred session type via `typeof nyx.session.$infer`.
 	 */
-	readonly session: SessionAPI<SessionSelect, SessionInsert, SessionAttrs, UserSelect, UserAttrs>;
+	readonly session: SessionAPI<InferSessionAttributes<TAdapter>, InferUserAttributes<TAdapter>, SessionAttrs, UserAttrs>;
 
 	/**
 	 * The user API. Create, fetch, update and delete users.
 	 *
 	 * Access the inferred user type via `typeof nyx.user.$infer`.
 	 */
-	readonly user: UserAPI<UserSelect, UserInsert, UserAttrs>;
+	readonly user: UserAPI<InferUserAttributes<TAdapter>, UserAttrs>;
 
 	/**
 	 * Creates a new nyx-auth instance.
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
-	 * @throws {Error} If `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
+	 * @throws {NyxError} with code `INVALID_OPTIONS` if `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
-	constructor(options: NyxOptions<SessionSelect, SessionInsert, SessionAttrs, UserSelect, UserInsert, UserAttrs>) {
-		const inactivityTimeout = options.session.inactivityTimeout ?? new TimeSpan(10, "d");
-		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
+	constructor(options: NyxOptions<TAdapter, SessionAttrs, UserAttrs>) {
+		const inactivityTimeout = options.session?.inactivityTimeout ?? new TimeSpan(10, "d");
+		const activityCheckInterval = options.session?.activityCheckInterval ?? new TimeSpan(1, "h");
 
 		if (inactivityTimeout.milliseconds() <= 0) {
-			throw new Error("Nyx: session.inactivityTimeout must be greater than zero");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.inactivityTimeout must be greater than zero");
 		}
 		if (activityCheckInterval.milliseconds() <= 0) {
-			throw new Error("Nyx: session.activityCheckInterval must be greater than zero");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.activityCheckInterval must be greater than zero");
 		}
 		if (activityCheckInterval.milliseconds() >= inactivityTimeout.milliseconds()) {
-			throw new Error("Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
+			throw new NyxError("INVALID_OPTIONS", "Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
 		}
 
-		const createId = options.user.createId ?? (() => crypto.randomUUID());
-		const now = options.session.now ?? (() => new Date());
+		const createId = options.user?.createId ?? (() => crypto.randomUUID());
+		// Exposes nothing by default, so a forgotten mapper can never leak a column such as a password hash.
+		const mapSessionAttributes = options.session?.mapSessionAttributes ?? (() => ({}) as SessionAttrs);
+		const mapUserAttributes = options.user?.mapUserAttributes ?? (() => ({}) as UserAttrs);
 
-		this.session = new SessionAPI(
-			options.adapter,
-			inactivityTimeout,
-			activityCheckInterval,
-			now,
-			options.session.mapSessionAttributes,
-			options.user.mapUserAttributes
-		);
-		this.user = new UserAPI(options.adapter, createId, options.user.mapUserAttributes);
+		this.session = new SessionAPI(options.adapter, { inactivityTimeout, activityCheckInterval }, mapSessionAttributes, mapUserAttributes);
+		this.user = new UserAPI(options.adapter, createId, mapUserAttributes);
 	}
 }

@@ -3,6 +3,7 @@
 	"description": "Drizzle ORM adapter for nyx-auth",
 	"version": "0.3.1",
 	"type": "module",
+	"sideEffects": false,
 	"files": [
 		"dist",
 		"CHANGELOG.md"
@@ -36,16 +37,22 @@
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --build --noEmit"
+		"typecheck": "tsc --build --noEmit",
+		"test": "bun test"
 	},
 	"devDependencies": {
+		"@electric-sql/pglite": "0.6.3",
 		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
-		"bunup": "catalog:"
+		"bunup": "catalog:",
+		"drizzle-orm": "catalog:",
+		"mysql2": "3.26.6"
 	},
 	"peerDependencies": {
-		"@nyx-auth/core": "workspace:*",
-		"drizzle-orm": "catalog:",
-		"typescript": "catalog:"
+		"@nyx-auth/core": "workspace:^",
+		"drizzle-orm": ">=1.0.0-rc.4 <2"
+	},
+	"engines": {
+		"node": ">=20"
 	}
 }

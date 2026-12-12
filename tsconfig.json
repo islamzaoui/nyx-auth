@@ -1,0 +1,7 @@
+{
+	"extends": "./shared/tsconfig/tsconfig.base.json",
+	"compilerOptions": {
+		"types": ["bun"]
+	},
+	"include": ["scripts"]
+}

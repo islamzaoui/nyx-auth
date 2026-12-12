@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TimeSpan } from "../src";
+import { NyxError, TimeSpan } from "../src";
 
 describe("TimeSpan", () => {
 	test("converts units to milliseconds", () => {
@@ -17,6 +17,17 @@ describe("TimeSpan", () => {
 		expect(() => new TimeSpan(Number.MAX_VALUE, "d")).toThrow();
 	});
 
+	test("throws a NyxError with code INVALID_TIME_SPAN", () => {
+		let error: unknown;
+		try {
+			new TimeSpan(Number.NaN, "d");
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toBeInstanceOf(NyxError);
+		expect((error as NyxError).code).toBe("INVALID_TIME_SPAN");
+	});
+
 	test("elapsedSince returns true once the span has elapsed", () => {
 		const span = new TimeSpan(10, "m");
 		const from = new Date("2026-01-01T00:00:00.000Z");
@@ -25,9 +36,8 @@ describe("TimeSpan", () => {
 		expect(span.elapsedSince(from, new Date("2026-01-01T01:00:00.000Z"))).toBe(true);
 	});
 
-	test("toDate returns a date ahead of now", () => {
-		const before = Date.now();
-		const date = new TimeSpan(1, "h").toDate();
-		expect(date.getTime()).toBeGreaterThanOrEqual(before + 3_600_000 - 1);
+	test("rejects an unknown unit with a clear message", () => {
+		expect(() => new TimeSpan(1, "x" as never)).toThrow('unknown unit "x"');
+		expect(() => new TimeSpan(1, "toString" as never)).toThrow('unknown unit "toString"');
 	});
 });

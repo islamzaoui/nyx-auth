@@ -1,161 +1,312 @@
 import { describe, expect, test } from "bun:test";
 import { testClient } from "hono/testing";
-import app from "../src/index";
+import app from "@/index";
 
 const client = testClient(app);
 
-const SESSION_COOKIE = "session";
+const PASSWORD = "password123";
 
-type AuthResponse = {
-	message?: string;
-	user?: {
-		id?: string;
-		name?: string | null;
-		email?: string;
-	};
-	session?: unknown;
-};
+let counter = 0;
+const uniqueUsername = () => `user_${++counter}_${Date.now()}`;
 
-let emailCounter = 0;
-function uniqueEmail(): string {
-	emailCounter += 1;
-	return `user-${emailCounter}-${Date.now()}@example.com`;
+// The response helpers erase body types, so narrow them explicitly.
+const jsonOf = async <T>(res: { json(): Promise<unknown> }) => (await res.json()) as T;
+
+const bearer = (token: string) => ({ headers: { Authorization: `Bearer ${token}` } });
+
+async function signup(username = uniqueUsername(), password = PASSWORD) {
+	const res = await client.auth.signup.$post({ json: { username, password } });
+	expect(res.status).toBe(201);
+	const body = await jsonOf<{ token: string; session: { id: string; user: { id: string; username: string } } }>(res);
+	return { username, token: body.token, user: body.session.user, session: body.session };
 }
 
-async function jsonBody<T>(res: { json(): Promise<unknown> }): Promise<T> {
-	return (await res.json()) as T;
-}
-
-function sessionCookie(res: { headers: Headers }): string {
-	const setCookie = res.headers.getSetCookie().find((header) => header.startsWith(`${SESSION_COOKIE}=`));
-	const token = setCookie?.split(";")[0]?.split("=")[1];
-	return token ? `${SESSION_COOKIE}=${token}` : "";
-}
-
-describe("register", () => {
-	test("creates a user, returns the public shape, and sets a session cookie", async () => {
-		const email = uniqueEmail();
-		const res = await client.register.$post({
-			json: { name: "Alice", email, password: "password123" },
-		});
-
+describe("index", () => {
+	test("GET / returns a greeting", async () => {
+		const res = await client.index.$get();
 		expect(res.status).toBe(200);
-		const body = await jsonBody<AuthResponse>(res);
-		expect(body.user).toMatchObject({ name: "Alice", email });
-		expect(body.user).not.toHaveProperty("passwordHash");
-		expect(sessionCookie(res)).toStartWith("session=");
+		expect(await res.json()).toMatchObject({ code: "OK", message: "Hello Hono!" });
 	});
 
-	test("stores an empty name as absent", async () => {
-		const res = await client.register.$post({
-			json: { name: "   ", email: uniqueEmail(), password: "password123" },
-		});
-
-		expect(res.status).toBe(200);
-		const body = await jsonBody<AuthResponse>(res);
-		expect(body.user?.name).toBeNull();
-	});
-
-	test("rejects requests missing email or password", async () => {
-		const noEmail = await client.register.$post({ json: { password: "password123" } });
-		expect(noEmail.status).toBe(400);
-
-		const noPassword = await client.register.$post({ json: { email: uniqueEmail() } });
-		expect(noPassword.status).toBe(400);
-	});
-
-	test("rejects invalid email", async () => {
-		const res = await client.register.$post({ json: { email: "not-an-email", password: "password123" } });
-		expect(res.status).toBe(400);
-	});
-
-	test("rejects passwords shorter than 8 characters", async () => {
-		const res = await client.register.$post({ json: { email: uniqueEmail(), password: "short" } });
-		expect(res.status).toBe(400);
-	});
-
-	test("rejects passwords longer than 72 characters", async () => {
-		const res = await client.register.$post({ json: { email: uniqueEmail(), password: "a".repeat(73) } });
-		expect(res.status).toBe(400);
-	});
-
-	test("returns 409 for a duplicate email", async () => {
-		const email = uniqueEmail();
-		const first = await client.register.$post({ json: { email, password: "password123" } });
-		expect(first.status).toBe(200);
-
-		const second = await client.register.$post({ json: { email, password: "password123" } });
-		expect(second.status).toBe(409);
+	test("unknown routes return a 404 envelope", async () => {
+		const res = await app.request("/does-not-exist");
+		expect(res.status).toBe(404);
+		expect(await res.json()).toMatchObject({ code: "NOT_FOUND" });
 	});
 });
 
-describe("login", () => {
-	async function registeredUser(password = "password123"): Promise<{ email: string }> {
-		const email = uniqueEmail();
-		const res = await client.register.$post({ json: { email, password } });
-		expect(res.status).toBe(200);
-		return { email };
-	}
+describe("signup", () => {
+	test("creates a user and returns a session token without the password hash", async () => {
+		const username = uniqueUsername();
+		const res = await client.auth.signup.$post({ json: { username, password: PASSWORD } });
 
-	test("returns a session cookie on valid credentials", async () => {
-		const { email } = await registeredUser();
-		const res = await client.login.$post({ json: { email, password: "password123" } });
+		expect(res.status).toBe(201);
+		const body = await res.json();
+		expect(body).toMatchObject({ code: "OK", session: { user: { username } } });
+		expect(body).not.toHaveProperty("user");
+		expect(body).toHaveProperty("token");
+		expect(JSON.stringify(body)).not.toContain("passwordHash");
+	});
+
+	test("returns 409 to one of two concurrent signups for the same username", async () => {
+		const username = uniqueUsername();
+		const responses = await Promise.all([
+			client.auth.signup.$post({ json: { username, password: PASSWORD } }),
+			client.auth.signup.$post({ json: { username, password: PASSWORD } }),
+		]);
+
+		expect(responses.map((res) => res.status).sort()).toEqual([201, 409]);
+	});
+
+	test("returns 409 for a duplicate username", async () => {
+		const { username } = await signup();
+		const res = await client.auth.signup.$post({ json: { username, password: PASSWORD } });
+
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({ code: "USERNAME_TAKEN" });
+	});
+
+	test.each([
+		["too short username", { username: "ab", password: PASSWORD }],
+		["too long username", { username: "a".repeat(33), password: PASSWORD }],
+		["invalid username characters", { username: "bad name!", password: PASSWORD }],
+		["short password", { username: "valid_user", password: "short" }],
+		["too long password", { username: "valid_user", password: "a".repeat(257) }],
+	])("rejects %s", async (_name, json) => {
+		const res = await client.auth.signup.$post({ json });
+		expect(res.status).toBe(400);
+		expect(await res.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+	});
+
+	test("rejects an empty body", async () => {
+		const res = await app.request("/auth/signup", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({}),
+		});
+		expect(res.status).toBe(400);
+	});
+});
+
+describe("signin", () => {
+	test("returns a token on valid credentials", async () => {
+		const { username } = await signup();
+		const res = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
 
 		expect(res.status).toBe(200);
-		expect(sessionCookie(res)).toStartWith("session=");
+		const body = await res.json();
+		expect(body).toMatchObject({ code: "OK", session: { user: { username } } });
+		expect(body).not.toHaveProperty("user");
 	});
 
 	test("rejects a wrong password", async () => {
-		const { email } = await registeredUser();
-		const res = await client.login.$post({ json: { email, password: "wrong-password" } });
+		const { username } = await signup();
+		const res = await client.auth.signin.$post({ json: { username, password: "wrong-password" } });
+
 		expect(res.status).toBe(401);
+		expect(await res.json()).toMatchObject({ code: "INVALID_CREDENTIALS" });
 	});
 
-	test("rejects an unknown email", async () => {
-		const res = await client.login.$post({ json: { email: uniqueEmail(), password: "password123" } });
+	test("rejects an unknown username", async () => {
+		const res = await client.auth.signin.$post({ json: { username: uniqueUsername(), password: PASSWORD } });
+
 		expect(res.status).toBe(401);
+		expect(await res.json()).toMatchObject({ code: "INVALID_CREDENTIALS" });
 	});
 });
 
-describe("me", () => {
-	async function registerAndGetCookie(): Promise<{ email: string; cookie: string }> {
-		const email = uniqueEmail();
-		const res = await client.register.$post({ json: { email, password: "password123" } });
-		expect(res.status).toBe(200);
-		return { email, cookie: sessionCookie(res) };
-	}
+describe("sessions", () => {
+	test("GET /auth/sessions/current requires authentication", async () => {
+		const res = await client.auth.sessions.current.$get();
+		expect(res.status).toBe(401);
+		expect(await res.json()).toMatchObject({ code: "UNAUTHORIZED" });
+	});
 
-	test("returns 401 without a cookie", async () => {
-		const res = await client.me.$get();
+	test("rejects an invalid token", async () => {
+		const res = await client.auth.sessions.current.$get({}, bearer("invalid-token"));
 		expect(res.status).toBe(401);
 	});
 
-	test("returns 401 for an invalid token", async () => {
-		const res = await client.me.$get({}, { headers: { cookie: `${SESSION_COOKIE}=invalid-token` } });
-		expect(res.status).toBe(401);
-	});
-
-	test("returns the user and session for a valid cookie", async () => {
-		const { email, cookie } = await registerAndGetCookie();
-		const res = await client.me.$get({}, { headers: { cookie } });
+	test("returns the current session for a valid token", async () => {
+		const { username, token, session } = await signup();
+		const res = await client.auth.sessions.current.$get({}, bearer(token));
 
 		expect(res.status).toBe(200);
-		const body = await jsonBody<AuthResponse>(res);
-		expect(body.user?.email).toBe(email);
-		expect(body.session).toBeDefined();
+		expect(await res.json()).toMatchObject({ code: "OK", session: { id: session.id, user: { username } } });
+	});
+
+	test("lists all sessions and flags the current one", async () => {
+		const { username, token, session } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		expect(other.status).toBe(200);
+
+		const res = await client.auth.sessions.$get({}, bearer(token));
+		expect(res.status).toBe(200);
+		const { sessions } = await jsonOf<{ sessions: { id: string; current: boolean }[] }>(res);
+
+		expect(sessions).toHaveLength(2);
+		expect(sessions.filter((s) => s.current).map((s) => s.id)).toEqual([session.id]);
+	});
+
+	test("DELETE /auth/sessions/all revokes every session", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherToken = (await jsonOf<{ token: string }>(other)).token;
+
+		const res = await client.auth.sessions.all.$delete({}, bearer(token));
+		expect(res.status).toBe(200);
+
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(401);
+	});
+
+	test("DELETE /auth/sessions/:id revokes only the selected session", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherBody = await jsonOf<{ token: string; session: { id: string } }>(other);
+
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: otherBody.session.id } }, bearer(token));
+		expect(res.status).toBe(200);
+
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(200);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherBody.token))).status).toBe(401);
+	});
+
+	test("DELETE /auth/sessions/:id returns 404 for a session that belongs to another user", async () => {
+		const { token } = await signup();
+		const victim = await signup();
+
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: victim.session.id } }, bearer(token));
+		expect(res.status).toBe(404);
+		expect(await res.json()).toMatchObject({ code: "SESSION_NOT_FOUND" });
+
+		expect((await client.auth.sessions.current.$get({}, bearer(victim.token))).status).toBe(200);
+	});
+
+	test("DELETE /auth/sessions/:id requires authentication", async () => {
+		const { session } = await signup();
+		const res = await client.auth.sessions[":id"].$delete({ param: { id: session.id } });
+		expect(res.status).toBe(401);
 	});
 });
 
 describe("logout", () => {
-	test("invalidates the session so a subsequent /me returns 401", async () => {
-		const res = await client.register.$post({ json: { email: uniqueEmail(), password: "password123" } });
+	test("requires authentication", async () => {
+		const res = await client.auth.logout.$post();
+		expect(res.status).toBe(401);
+	});
+
+	test("invalidates only the current session", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherToken = (await jsonOf<{ token: string }>(other)).token;
+
+		const res = await client.auth.logout.$post({}, bearer(token));
 		expect(res.status).toBe(200);
-		const cookie = sessionCookie(res);
 
-		const logout = await client.logout.$post({}, { headers: { cookie } });
-		expect(logout.status).toBe(200);
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(200);
+	});
+});
 
-		const after = await client.me.$get({}, { headers: { cookie } });
+describe("usernames", () => {
+	test("are case-insensitive", async () => {
+		const username = uniqueUsername();
+		await signup(username);
+
+		const duplicate = await client.auth.signup.$post({ json: { username: username.toUpperCase(), password: PASSWORD } });
+		expect(duplicate.status).toBe(409);
+
+		const res = await client.auth.signin.$post({ json: { username: username.toUpperCase(), password: PASSWORD } });
+		expect(res.status).toBe(200);
+	});
+});
+
+describe("cookie sessions", () => {
+	const ORIGIN = "http://localhost";
+	const cookieOf = (res: Response) => res.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+	async function signupWithCookie() {
+		const username = uniqueUsername();
+		const res = await app.request("/auth/signup", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ username, password: PASSWORD }),
+		});
+		expect(res.status).toBe(201);
+		return { username, cookie: cookieOf(res), setCookie: res.headers.get("set-cookie") ?? "" };
+	}
+
+	test("signup sets an HttpOnly, SameSite=Lax session cookie", async () => {
+		const { cookie, setCookie } = await signupWithCookie();
+		expect(cookie).toStartWith("session=");
+		expect(setCookie).toContain("HttpOnly");
+		expect(setCookie).toContain("SameSite=Lax");
+		expect(setCookie).toContain("Path=/");
+	});
+
+	test("the cookie authenticates safe requests", async () => {
+		const { cookie } = await signupWithCookie();
+		const res = await app.request("/auth/sessions/current", { headers: { Cookie: cookie } });
+		expect(res.status).toBe(200);
+	});
+
+	test("rejects state-changing requests without a same-origin Origin header", async () => {
+		const { cookie } = await signupWithCookie();
+
+		const missing = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie } });
+		expect(missing.status).toBe(403);
+		expect(await missing.json()).toMatchObject({ code: "CSRF_REJECTED" });
+
+		const foreign = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie, Origin: "https://evil.example" } });
+		expect(foreign.status).toBe(403);
+	});
+
+	test("logout with a same-origin Origin invalidates the session and clears the cookie", async () => {
+		const { cookie } = await signupWithCookie();
+
+		const res = await app.request("/auth/logout", { method: "POST", headers: { Cookie: cookie, Origin: ORIGIN } });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("set-cookie")).toMatch(/session=;|Max-Age=0/);
+
+		const after = await app.request("/auth/sessions/current", { headers: { Cookie: cookie } });
 		expect(after.status).toBe(401);
+	});
+
+	test("bearer requests need no Origin header", async () => {
+		const { token } = await signup();
+		const res = await client.auth.logout.$post({}, bearer(token));
+		expect(res.status).toBe(200);
+	});
+});
+
+describe("change password", () => {
+	test("requires authentication", async () => {
+		const res = await client.auth.password.$post({ json: { currentPassword: PASSWORD, newPassword: "new-password-1" } });
+		expect(res.status).toBe(401);
+	});
+
+	test("rejects a wrong current password", async () => {
+		const { token } = await signup();
+		const res = await client.auth.password.$post({ json: { currentPassword: "wrong-password", newPassword: "new-password-1" } }, bearer(token));
+		expect(res.status).toBe(401);
+		expect(await res.json()).toMatchObject({ code: "INVALID_CREDENTIALS" });
+	});
+
+	test("signs out every other device and keeps this one signed in", async () => {
+		const { username, token } = await signup();
+		const other = await client.auth.signin.$post({ json: { username, password: PASSWORD } });
+		const otherToken = (await jsonOf<{ token: string }>(other)).token;
+
+		const res = await client.auth.password.$post({ json: { currentPassword: PASSWORD, newPassword: "new-password-1" } }, bearer(token));
+		expect(res.status).toBe(200);
+		const { token: freshToken } = await jsonOf<{ token: string }>(res);
+
+		expect((await client.auth.sessions.current.$get({}, bearer(token))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(otherToken))).status).toBe(401);
+		expect((await client.auth.sessions.current.$get({}, bearer(freshToken))).status).toBe(200);
+
+		expect((await client.auth.signin.$post({ json: { username, password: PASSWORD } })).status).toBe(401);
+		expect((await client.auth.signin.$post({ json: { username, password: "new-password-1" } })).status).toBe(200);
 	});
 });

@@ -1,4 +1,5 @@
 import type { NyxOptions } from "./core";
+import { NyxError } from "./errors";
 
 /**
  * The unit of a {@link TimeSpan}.
@@ -27,7 +28,6 @@ const UNIT_TO_MS: Record<TimeSpanUnit, number> = {
  *
  * const timeout = new TimeSpan(30, "m");
  * timeout.milliseconds(); // 1_800_000
- * timeout.toDate(); // Date 30 minutes from now
  * ```
  */
 export class TimeSpan {
@@ -36,18 +36,21 @@ export class TimeSpan {
 	 *
 	 * @param value - The numeric length of the time span.
 	 * @param unit - The unit of `value`.
-	 * @throws {Error} If `value` is not a finite number, or if the span
-	 * overflows the representable millisecond range (e.g. `Infinity`).
+	 * @throws {NyxError} with code `INVALID_TIME_SPAN` if `value` is not a finite number, or if the span
+	 * overflows the representable millisecond range (e.g. `Infinity`), or if `unit` is unknown.
 	 */
 	constructor(
 		public readonly value: number,
 		public readonly unit: TimeSpanUnit
 	) {
 		if (!Number.isFinite(value)) {
-			throw new Error(`TimeSpan: value must be a finite number, got ${value}`);
+			throw new NyxError("INVALID_TIME_SPAN", `TimeSpan: value must be a finite number, got ${value}`);
+		}
+		if (!Object.hasOwn(UNIT_TO_MS, unit)) {
+			throw new NyxError("INVALID_TIME_SPAN", `TimeSpan: unknown unit "${String(unit)}", expected one of ${Object.keys(UNIT_TO_MS).join(", ")}`);
 		}
 		if (!Number.isFinite(this.milliseconds())) {
-			throw new Error(`TimeSpan: value ${value} ${unit} overflows the representable millisecond range`);
+			throw new NyxError("INVALID_TIME_SPAN", `TimeSpan: value ${value} ${unit} overflows the representable millisecond range`);
 		}
 	}
 
@@ -63,13 +66,6 @@ export class TimeSpan {
 	 */
 	public seconds(): number {
 		return this.milliseconds() / 1000;
-	}
-
-	/**
-	 * Returns a date this time span ahead of the current time.
-	 */
-	public toDate(): Date {
-		return new Date(Date.now() + this.milliseconds());
 	}
 
 	/**
