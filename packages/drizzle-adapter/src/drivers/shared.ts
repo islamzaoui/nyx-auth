@@ -110,8 +110,46 @@ export function explicitPrimaryKeyNames(primaryKeys: readonly object[]): string[
 	// MySQL and SQLite primary keys carry no name, so only PostgreSQL names are read.
 	return primaryKeys.flatMap((primaryKey) => {
 		const { name } = primaryKey as { name?: unknown };
-		return typeof name === "string" && name.length > 0 ? [name] : [];
+		return typeof name === "string" && name.length > 0 ? [postgresIdentifier(name)] : [];
 	});
+}
+
+/** PostgreSQL's identifier limit: `NAMEDATALEN - 1` bytes. Longer names are truncated by the server. */
+const POSTGRES_IDENTIFIER_MAX_BYTES = 63;
+
+/**
+ * Returns the name PostgreSQL stores and reports for `name`. Identifiers longer
+ * than 63 bytes are cut at a character boundary, so a generated name such as a
+ * long foreign key name no longer matches the name in the error.
+ */
+export function postgresIdentifier(name: string): string {
+	const encoder = new TextEncoder();
+	if (encoder.encode(name).length <= POSTGRES_IDENTIFIER_MAX_BYTES) return name;
+	let result = "";
+	let bytes = 0;
+	for (const character of name) {
+		const size = encoder.encode(character).length;
+		if (bytes + size > POSTGRES_IDENTIFIER_MAX_BYTES) break;
+		result += character;
+		bytes += size;
+	}
+	return result;
+}
+
+/** The primary key of a users table, as {@link describeUniqueViolation} uses it. */
+export interface PrimaryKeyInfo {
+	/** The constraint names set explicitly with `primaryKey({ name })`, see {@link explicitPrimaryKeyNames}. */
+	names: readonly string[];
+	/** The database names of the primary key columns, including those of a table-level `primaryKey({ columns })`. */
+	columns: readonly string[];
+}
+
+/** Reads the primary key of a table from `getTableConfig(table).primaryKeys`. */
+export function primaryKeyInfo(primaryKeys: readonly { columns: { name: string }[] }[]): PrimaryKeyInfo {
+	return {
+		names: explicitPrimaryKeyNames(primaryKeys),
+		columns: primaryKeys.flatMap((primaryKey) => primaryKey.columns.map((column) => column.name)),
+	};
 }
 
 /**
@@ -306,17 +344,18 @@ export interface UniqueViolationDetails extends ConstraintDetails {
  * @param error - The error thrown by the database, or an error wrapping it.
  * @param columns - The columns of the users table, keyed by attribute name.
  * @param tableName - The users table name, used to recognize PostgreSQL's default primary key name `<table>_pkey` when no explicit one is given.
- * @param primaryKeyNames - The explicitly named primary key constraints of the table, see {@link explicitPrimaryKeyNames}.
+ * @param primaryKey - The primary key of the table, see {@link primaryKeyInfo}.
  */
 export function describeUniqueViolation(
 	error: unknown,
 	columns: Record<string, Column>,
 	tableName?: string,
-	primaryKeyNames: readonly string[] = []
+	primaryKey: PrimaryKeyInfo = { names: [], columns: [] }
 ): UniqueViolationDetails {
 	const attributeOf = (columnName: string): string => Object.entries(columns).find(([, column]) => column.name === columnName)?.[0] ?? columnName;
 	const details: UniqueViolationDetails = { primaryKey: false };
-	const primaryConstraintNames = primaryKeyNames.length > 0 ? primaryKeyNames : tableName === undefined ? [] : [`${tableName}_pkey`];
+	const primaryConstraintNames =
+		primaryKey.names.length > 0 ? primaryKey.names : tableName === undefined ? [] : [postgresIdentifier(`${tableName}_pkey`)];
 
 	for (const current of errorChain(error)) {
 		if (!matchesUniqueViolation(current)) continue;
@@ -351,7 +390,7 @@ export function describeUniqueViolation(
 		if (SQLITE_PRIMARYKEY_CODES.has(code as string | number) || SQLITE_PRIMARYKEY_CODES.has(extendedCode as string | number)) {
 			details.primaryKey = true;
 		}
-		const primaryColumns = Object.entries(columns).filter(([, column]) => column.primary);
+		const primaryColumns = Object.entries(columns).filter(([, column]) => column.primary || primaryKey.columns.includes(column.name));
 		const { fields } = details;
 		if (fields && fields.length > 0) {
 			if (fields.length === primaryColumns.length && fields.every((field) => primaryColumns.some(([key]) => key === field))) {
@@ -377,19 +416,15 @@ export function describeUniqueViolation(
 export async function guardUniqueViolation<T>(
 	userTable: Table,
 	operation: () => PromiseLike<T> | T,
-	primaryKeyNames: readonly string[] = []
+	primaryKey: PrimaryKeyInfo = { names: [], columns: [] }
 ): Promise<T> {
 	try {
 		return await operation();
 	} catch (error) {
 		if (isUniqueViolation(error)) {
-			const { primaryKey, fields, constraint } = describeUniqueViolation(
-				error,
-				getColumns(userTable) as Record<string, Column>,
-				getTableName(userTable),
-				primaryKeyNames
-			);
-			if (primaryKey) {
+			const details = describeUniqueViolation(error, getColumns(userTable) as Record<string, Column>, getTableName(userTable), primaryKey);
+			const { fields, constraint } = details;
+			if (details.primaryKey) {
 				throw new AdapterError("ID_COLLISION", "DrizzleAdapter: the user id is already in use", { cause: error });
 			}
 			throw new AdapterError("UNIQUE_VIOLATION", "DrizzleAdapter: a unique constraint of the users table was violated", {

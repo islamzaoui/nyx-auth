@@ -4,6 +4,11 @@
 # features, per-repo hourly rate limits, 100-300 files per review).
 # Repos with fewer than 10 stars may need a manual "@coderabbitai review".
 # Keep instructions free of backticks: they can break the review process.
+#
+# Branch protection on main (ruleset "protect-main") is enforced by GitHub, not by
+# this file: no deletion or force-push, linear history, squash-only merges, the
+# "ci" check must pass (strict), and review threads must be resolved before merge.
+# CodeRabbit's own check is named "CodeRabbit"; it does not satisfy the "ci" check.
 
 language: en-US
 tone_instructions: "Direct and concise. Flag real bugs, security and API-contract issues first; skip style nits that Biome already enforces."
@@ -106,7 +111,9 @@ reviews:
   pre_merge_checks:
     title:
       mode: warning
-      requirements: "Conventional-commit style: type: short description, where type is one of feat, fix, perf, chore, docs, refactor, test, ci, build."
+      # main only accepts squash merges, so this title becomes the commit subject
+      # that the changelog renderer reads for the PR number.
+      requirements: "Conventional-commit style: type: short description, where type is one of feat, fix, perf, chore, docs, refactor, test, ci, build, breaking. The title becomes the squash-merge commit subject, so keep it short, imperative and without a trailing PR number."
     description:
       mode: "off"
     issue_assessment:
@@ -173,7 +180,6 @@ knowledge_base:
     enabled: true
     filePatterns:
       - "AGENTS.md"
-      - "docs/review.md"
   learnings:
     scope: local
   pull_requests:

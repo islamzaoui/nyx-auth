@@ -3,13 +3,15 @@ import { and, type Column, eq, inArray, ne } from "drizzle-orm";
 import { getTableConfig, type PgAsyncDatabase, type PgColumn, type PgTableWithColumns } from "drizzle-orm/pg-core";
 import {
 	expiredSessionsCondition,
-	explicitPrimaryKeyNames,
 	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
 	mapRowToSession,
 	mapRowToUser,
+	type PrimaryKeyInfo,
+	postgresIdentifier,
+	primaryKeyInfo,
 	resolveUniqueColumn,
 	sessionInsertValues,
 	sessionUpdateValues,
@@ -94,7 +96,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 	private readonly userTable: PgUserTable;
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
-	private readonly primaryKeyNames: string[];
+	private readonly primaryKey: PrimaryKeyInfo;
 	private readonly sessionUserForeignKeys: string[];
 
 	constructor(db: PgAsyncDatabase<any, any>, sessionTable: PgSessionTable, userTable: PgUserTable, uniqueKeys: readonly string[] | undefined) {
@@ -102,8 +104,8 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
 		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
-		this.primaryKeyNames = explicitPrimaryKeyNames(getTableConfig(userTable).primaryKeys);
-		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys);
+		this.primaryKey = primaryKeyInfo(getTableConfig(userTable).primaryKeys);
+		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys).map(postgresIdentifier);
 	}
 
 	/** Runs a session insert, converting a missing-user violation, see {@link guardForeignKeyViolation}. */
@@ -177,7 +179,7 @@ class PostgresCoreAdapter<S extends Attributes, U extends Attributes> implements
 
 	/** Runs a user write, converting unique violations, see {@link guardUniqueViolation}. */
 	private guardUnique<T>(operation: () => PromiseLike<T> | T): Promise<T> {
-		return guardUniqueViolation(this.userTable, operation, this.primaryKeyNames);
+		return guardUniqueViolation(this.userTable, operation, this.primaryKey);
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {

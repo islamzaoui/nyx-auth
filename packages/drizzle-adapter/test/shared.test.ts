@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { getColumns } from "drizzle-orm";
-import { getTableConfig, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { getTableConfig, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import {
 	describeUniqueViolation,
 	explicitPrimaryKeyNames,
@@ -10,6 +10,8 @@ import {
 	isSecretHash,
 	isUniqueViolation,
 	normalizeBinary,
+	postgresIdentifier,
+	primaryKeyInfo,
 	userForeignKeyNames,
 } from "../src/drivers/shared";
 
@@ -197,9 +199,40 @@ describe("primary key detection", () => {
 
 	test("uses an explicitly named primary key instead of the default name", () => {
 		const named = dbError("duplicate key value violates unique constraint", { code: "23505", constraint: "users_id_pk" });
-		expect(describeUniqueViolation(named, columns, "users", ["users_id_pk"]).primaryKey).toBe(true);
+		expect(describeUniqueViolation(named, columns, "users", { names: ["users_id_pk"], columns: [] }).primaryKey).toBe(true);
 		const defaultName = dbError("duplicate key value violates unique constraint", { code: "23505", constraint: "users_pkey" });
-		expect(describeUniqueViolation(defaultName, columns, "users", ["users_id_pk"]).primaryKey).toBe(false);
+		expect(describeUniqueViolation(defaultName, columns, "users", { names: ["users_id_pk"], columns: [] }).primaryKey).toBe(false);
+	});
+
+	test("flags a primary key declared at table level, which does not set the column's primary flag", () => {
+		const tableLevel = sqliteTable("users", { id: text("id").notNull(), email: text("email_address").notNull().unique() }, (t) => [
+			primaryKey({ name: "users_id_pk", columns: [t.id] }),
+		]);
+		const tableColumns = getColumns(tableLevel);
+		const pk = primaryKeyInfo(getTableConfig(tableLevel).primaryKeys);
+		expect(pk).toEqual({ names: ["users_id_pk"], columns: ["id"] });
+
+		const idTaken = dbError("duplicate key value violates unique constraint", {
+			code: "23505",
+			constraint: "users_id_pk",
+			detail: "Key (id)=(x) already exists.",
+		});
+		expect(describeUniqueViolation(idTaken, tableColumns, "users", pk)).toEqual({ primaryKey: true, constraint: "users_id_pk", fields: ["id"] });
+
+		const emailTaken = dbError("duplicate key value violates unique constraint", {
+			code: "23505",
+			constraint: "users_email_address_key",
+			detail: "Key (email_address)=(a@b.c) already exists.",
+		});
+		expect(describeUniqueViolation(emailTaken, tableColumns, "users", pk).primaryKey).toBe(false);
+	});
+
+	test("postgresIdentifier truncates to 63 bytes at a character boundary", () => {
+		expect(postgresIdentifier("sessions_user_id_users_id_fk")).toBe("sessions_user_id_users_id_fk");
+		const long = `${"a".repeat(50)}_sessions_user_id_users_id_fk`;
+		expect(postgresIdentifier(long)).toBe(long.slice(0, 63));
+		// "é" is two bytes in UTF-8: 40 of them are 80 bytes, cut to 31 characters (62 bytes).
+		expect(postgresIdentifier("é".repeat(40))).toBe("é".repeat(31));
 	});
 
 	test("explicitPrimaryKeyNames keeps only the names that were set", () => {

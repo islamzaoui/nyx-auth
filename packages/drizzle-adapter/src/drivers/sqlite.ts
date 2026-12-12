@@ -3,13 +3,14 @@ import { and, type Column, eq, inArray, ne } from "drizzle-orm";
 import { getTableConfig, type SQLiteAsyncDatabase, type SQLiteColumn, type SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import {
 	expiredSessionsCondition,
-	explicitPrimaryKeyNames,
 	guardForeignKeyViolation,
 	guardUniqueViolation,
 	insertNotReturned,
 	mapJoinedRow,
 	mapRowToSession,
 	mapRowToUser,
+	type PrimaryKeyInfo,
+	primaryKeyInfo,
 	resolveUniqueColumn,
 	sessionInsertValues,
 	sessionUpdateValues,
@@ -90,7 +91,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 	private readonly userTable: SQLiteUserTable;
 	// Columns of the users table that can be looked up by a unique value, keyed by attribute name.
 	private readonly uniqueUserColumns: Map<string, Column>;
-	private readonly primaryKeyNames: string[];
+	private readonly primaryKey: PrimaryKeyInfo;
 	private readonly sessionUserForeignKeys: string[];
 
 	constructor(
@@ -103,7 +104,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 		this.sessionTable = sessionTable;
 		this.userTable = userTable;
 		this.uniqueUserColumns = uniqueUserColumns(userTable, getTableConfig(userTable), uniqueKeys);
-		this.primaryKeyNames = explicitPrimaryKeyNames(getTableConfig(userTable).primaryKeys);
+		this.primaryKey = primaryKeyInfo(getTableConfig(userTable).primaryKeys);
 		this.sessionUserForeignKeys = userForeignKeyNames(sessionTable, getTableConfig(sessionTable).foreignKeys);
 	}
 
@@ -177,7 +178,7 @@ class SQLiteCoreAdapter<S extends Attributes, U extends Attributes> implements A
 
 	/** Runs a user write, converting unique violations, see {@link guardUniqueViolation}. */
 	private guardUnique<T>(operation: () => PromiseLike<T> | T): Promise<T> {
-		return guardUniqueViolation(this.userTable, operation, this.primaryKeyNames);
+		return guardUniqueViolation(this.userTable, operation, this.primaryKey);
 	}
 
 	async insertUser(user: DatabaseUser<U["insert"]>): Promise<DatabaseUser<U["select"]>> {
