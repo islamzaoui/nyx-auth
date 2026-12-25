@@ -32,6 +32,7 @@ type AdapterOperation =
 	| "deleteExpiredSessions"
 	| "insertUser"
 	| "findUserById"
+	| "findUserByUnique"
 	| "updateUserbyId"
 	| "deleteUserById"
 	| "findSessionWithUserById";
@@ -120,6 +121,17 @@ export class MockAdapter implements Adapter<Attributes<Attrs>, Attributes<Attrs>
 	async findUserById(userId: string): Promise<DatabaseUser<Attrs> | null> {
 		await this.guard("findUserById");
 		return this.users.get(userId) ?? null;
+	}
+
+	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
+		await this.guard("findUserByUnique");
+		if (field !== "id" && field !== "email") {
+			throw new AdapterError({ operation: "findUserByUnique", code: "FIELD_NOT_UNIQUE", cause: new Error(`${field} is not unique`) });
+		}
+		for (const user of this.users.values()) {
+			if ((field === "id" ? user.id : user.attributes.email) === value) return user;
+		}
+		return null;
 	}
 
 	async updateUserbyId(userId: string, user: DatabaseUserUpdate<Attrs>): Promise<void> {

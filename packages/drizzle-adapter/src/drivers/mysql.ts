@@ -7,13 +7,15 @@ import type {
 	DatabaseUser,
 	DatabaseUserUpdate,
 } from "@nyx-auth/core";
-import type { ColumnBaseConfig } from "drizzle-orm";
+import type { Column, ColumnBaseConfig } from "drizzle-orm";
 import { eq, lte } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
+import { getTableConfig } from "drizzle-orm/mysql-core";
 import { toAdapterError } from "./errors";
 import type { SessionColumns, UserColumns } from "./rows";
 import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import { getUniqueColumn, uniqueColumns } from "./unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = MySqlColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
@@ -57,6 +59,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 	private db: MySqlAsyncDatabase<any, any>;
 	private sessionTable: MySQLSessionTable;
 	private userTable: MySQLUserTable;
+	private uniqueUserColumns: Map<string, Column> | undefined;
 
 	constructor(db: MySqlAsyncDatabase<any, any>, sessionTable: MySQLSessionTable, userTable: MySQLUserTable) {
 		this.db = db;
@@ -167,6 +170,25 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 			})
 			.catch((cause) => {
 				throw toAdapterError("mysql", "findUserById", cause);
+			});
+	}
+
+	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
+		// Read on first use, as the config may reference tables that are not defined yet at construction
+		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
+		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
+
+		return this.db
+			.select()
+			.from(this.userTable)
+			.where(eq(column, value))
+			.limit(1)
+			.then(([row]) => {
+				if (!row) return null;
+				return mapRowToUser<UA["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("mysql", "findUserByUnique", cause);
 			});
 	}
 

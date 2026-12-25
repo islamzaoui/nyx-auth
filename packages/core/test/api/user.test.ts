@@ -138,6 +138,58 @@ describe("nyx.user.get", () => {
 	});
 });
 
+describe("nyx.user.findUnique", () => {
+	test("returns the mapped user without sensitive attributes", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "hash" } });
+		const nyx = createNyx(adapter);
+
+		expect(await nyx.user.findUnique("email", "a@b.c")).toEqual({ id: "user-1", email: "a@b.c" });
+		expect(await nyx.user.findUnique("id", "user-1")).toEqual({ id: "user-1", email: "a@b.c" });
+		expect(await nyx.user.findUnique("email", "missing")).toBeNull();
+	});
+});
+
+describe("nyx.user.raw", () => {
+	test("returns the user with every stored attribute", async () => {
+		const adapter = new MockAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c", passwordHash: "hash" } });
+		const nyx = createNyx(adapter);
+		const user = { id: "user-1", email: "a@b.c", passwordHash: "hash" };
+
+		expect(await nyx.user.raw.get("user-1")).toEqual(user);
+		expect(await nyx.user.raw.findUnique("email", "a@b.c")).toEqual(user);
+	});
+
+	test("returns null for an unknown user", async () => {
+		const nyx = createNyx(new MockAdapter());
+
+		expect(await nyx.user.raw.get("missing")).toBeNull();
+		expect(await nyx.user.raw.findUnique("email", "missing")).toBeNull();
+	});
+
+	test("throws a NyxError when the adapter fails", async () => {
+		const adapter = new MockAdapter();
+		adapter.fail("findUserById");
+		const nyx = createNyx(adapter);
+
+		await expect(nyx.user.raw.get("user-1")).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
+	});
+});
+
+describe.each(["mapped", "raw"])("findUnique errors (%s)", (kind) => {
+	test("are NyxErrors telling a non-unique field from a failure", async () => {
+		const adapter = new MockAdapter();
+		const nyx = createNyx(adapter);
+		const api = kind === "raw" ? nyx.user.raw : nyx.user;
+
+		await expect(api.findUnique("role", "admin")).rejects.toMatchObject({ name: "NyxError", code: "FIELD_NOT_UNIQUE" });
+
+		adapter.fail("findUserByUnique");
+		await expect(api.findUnique("email", "a@b.c")).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
+	});
+});
+
 describe("nyx.user.updateAttributes", () => {
 	test("updates attributes and ignores the reserved id", async () => {
 		const adapter = new MockAdapter();

@@ -74,6 +74,7 @@ await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
 const user = await nyx.user.create({ email, passwordHash });
 
 const existingUser = await nyx.user.get(userId);
+const userByEmail = await nyx.user.findUnique("email", email);
 await nyx.user.updateAttributes(userId, { email: "new@example.com" });
 await nyx.user.delete(userId);
 ```
@@ -89,6 +90,29 @@ await nyx.user.delete(userId);
 > The keys set by nyx-auth can't be returned from the mappers: `id` for users,
 > and `id`, `createdAt`, `lastVerifiedAt` and `user` for sessions. Doing so is
 > a type error.
+
+#### Reading sensitive attributes
+
+`nyx.user.raw` returns users with every stored attribute, skipping
+`mapUserAttributes`. Use it on the server when you need a sensitive one, such
+as the password hash when signing in:
+
+```ts
+const user = await nyx.user.raw.findUnique("email", email);
+if (!user || !(await verifyPassword(user.passwordHash, password))) {
+	// invalid credentials
+}
+```
+
+Never send a raw user to a client.
+
+#### Unique fields
+
+`findUnique` autocompletes every user field and infers the type of its value.
+Types can't tell which columns are unique, so the adapter checks that at
+runtime: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`
+on the first call. Values are compared as is, so normalize them (e.g.
+lowercase emails) the same way you do before storing them.
 
 ## TimeSpan
 
@@ -142,6 +166,7 @@ try {
 | `USER_ALREADY_EXISTS` | Another user already has one of the unique attributes, e.g. the email is taken |
 | `USER_NOT_FOUND`      | The user to create a session for does not exist                                |
 | `USER_IN_USE`         | The user cannot be deleted because other records still depend on it            |
+| `FIELD_NOT_UNIQUE`    | `findUnique` was called with a field that is not unique, named in the `cause`  |
 | `ADAPTER_ERROR`       | The adapter failed for any other reason, e.g. the database is unreachable      |
 | `UNEXPECTED_ERROR`    | Something other than the adapter failed, e.g. an attribute mapper threw        |
 
@@ -166,6 +191,7 @@ import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type
 | `deleteExpiredSessions(olderThan)`      | `number` (deleted count)      |
 | `insertUser(user)`                      | `DatabaseUser`                |
 | `findUserById(userId)`                  | `DatabaseUser` or `null`      |
+| `findUserByUnique(field, value)`        | `DatabaseUser` or `null`      |
 | `updateUserbyId(userId, user)`          | `void`                        |
 | `deleteUserById(userId)`                | `void`                        |
 | `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` |
@@ -214,7 +240,9 @@ class MyAdapter implements Adapter<Attributes<{ ipAddress: string }>, Attributes
 }
 ```
 
-Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION` or the default `DATABASE_ERROR`), which nyx-auth translates into the `NyxError` thrown to the application.
+Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `FIELD_NOT_UNIQUE` or the default `DATABASE_ERROR`), which nyx-auth translates into the `NyxError` thrown to the application.
+
+`findUserByUnique` receives `id` or the name of an attribute, and must throw `FIELD_NOT_UNIQUE` when that field doesn't uniquely identify a user.
 
 ## API
 
@@ -249,12 +277,15 @@ the code `USER_NOT_FOUND` if it does not exist.
 
 ### `nyx.user`
 
-| Method                             | Returns             |
-| ---------------------------------- | ------------------- |
-| `create(attributes)`               | `NyxUser`           |
-| `get(id)`                          | `NyxUser` or `null` |
-| `updateAttributes(id, attributes)` | `void`              |
-| `delete(id)`                       | `void`              |
+| Method                             | Returns                          |
+| ---------------------------------- | -------------------------------- |
+| `create(attributes)`               | `NyxUser`                        |
+| `get(id)`                          | `NyxUser` or `null`              |
+| `findUnique(field, value)`         | `NyxUser` or `null`              |
+| `raw.get(id)`                      | user with every column or `null` |
+| `raw.findUnique(field, value)`     | user with every column or `null` |
+| `updateAttributes(id, attributes)` | `void`                           |
+| `delete(id)`                       | `void`                           |
 
 ### Types
 
@@ -262,6 +293,7 @@ the code `USER_NOT_FOUND` if it does not exist.
 | ------------------------------------- | ------------------------------------------------------------------- |
 | `InferSession<typeof nyx>`            | The `NyxSession` of an instance                                     |
 | `InferUser<typeof nyx>`               | The `NyxUser` of an instance                                        |
+| `InferRawUser<typeof nyx>`            | The user returned by `nyx.user.raw`, with every stored attribute    |
 | `NyxSession<SessionAttrs, UserAttrs>` | `{ id, createdAt, lastVerifiedAt, ...SessionAttrs, user: NyxUser }` |
 | `NyxUser<UserAttrs>`                  | `{ id, ...UserAttrs }`                                              |
 
@@ -278,7 +310,8 @@ the code `USER_NOT_FOUND` if it does not exist.
   Also call it on privilege escalation if you want to force re-authentication.
 - **Mappers are required.** The attribute mappers define exactly what your
   app sees — only map the fields your app needs, and keep `passwordHash`,
-  TOTP secrets, provider tokens, etc. out of the mapped shape.
+  TOTP secrets, provider tokens, etc. out of the mapped shape. Read those
+  through `nyx.user.raw`, and never send its results to a client.
 - **Delete the user's sessions when deleting a user.** `validateToken` fails
   closed for orphaned sessions (the join finds no user), but add
   `ON DELETE CASCADE` to the sessions table so rows don't accumulate.

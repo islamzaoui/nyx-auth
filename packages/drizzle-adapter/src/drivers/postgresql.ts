@@ -7,13 +7,15 @@ import type {
 	DatabaseUser,
 	DatabaseUserUpdate,
 } from "@nyx-auth/core";
-import type { ColumnBaseConfig } from "drizzle-orm";
+import type { Column, ColumnBaseConfig } from "drizzle-orm";
 import { eq, lte } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import { toAdapterError } from "./errors";
 import type { SessionColumns, UserColumns } from "./rows";
 import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import { getUniqueColumn, uniqueColumns } from "./unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = PgColumn<any, ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
@@ -57,6 +59,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 	private db: PgAsyncDatabase<any, any>;
 	private sessionTable: PgSessionTable;
 	private userTable: PgUserTable;
+	private uniqueUserColumns: Map<string, Column> | undefined;
 
 	constructor(db: PgAsyncDatabase<any, any>, sessionTable: PgSessionTable, userTable: PgUserTable) {
 		this.db = db;
@@ -163,6 +166,25 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			})
 			.catch((cause) => {
 				throw toAdapterError("postgres", "findUserById", cause);
+			});
+	}
+
+	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
+		// Read on first use, as the config may reference tables that are not defined yet at construction
+		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
+		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
+
+		return this.db
+			.select()
+			.from(this.userTable)
+			.where(eq(column, value))
+			.limit(1)
+			.then(([row]) => {
+				if (!row) return null;
+				return mapRowToUser<UA["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "findUserByUnique", cause);
 			});
 	}
 

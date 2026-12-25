@@ -106,6 +106,23 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 				expect(await adapter.findUserById("missing")).toBeNull();
 			});
 
+			test("findUserByUnique returns the user with that id or unique attribute", async () => {
+				const user = await insertUser("u1");
+				await insertUser("u2");
+
+				expect(await adapter.findUserByUnique("email", "u1@example.com")).toEqual(user);
+				expect(await adapter.findUserByUnique("id", "u1")).toEqual(user);
+				expect(await adapter.findUserByUnique("email", "missing@example.com")).toBeNull();
+			});
+
+			test("findUserByUnique rejects a field that is not a unique column", async () => {
+				await insertUser("u1");
+
+				for (const field of ["role", "unknown", "constructor"]) {
+					await expectAdapterError(adapter.findUserByUnique(field, "member"), "findUserByUnique", "FIELD_NOT_UNIQUE");
+				}
+			});
+
 			test("stores parameters verbatim", async () => {
 				const id = `'; DROP TABLE users; -- "\\ é 🔑`;
 				await adapter.insertUser({ id, attributes: { email: "a@b.c", name: id } });
@@ -312,6 +329,7 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 			findSessionWithUserById: (a) => a.findSessionWithUserById("s1"),
 			insertUser: (a) => a.insertUser({ id: "u1", attributes: { email: "a@b.c" } }),
 			findUserById: (a) => a.findUserById("u1"),
+			findUserByUnique: (a) => a.findUserByUnique("email", "a@b.c"),
 			updateUserbyId: (a) => a.updateUserbyId("u1", { attributes: { role: "admin" } }),
 			deleteUserById: (a) => a.deleteUserById("u1"),
 		};

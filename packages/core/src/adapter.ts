@@ -79,9 +79,10 @@ export interface DatabaseSessionWithUser<A extends object = object, UA extends o
  *
  * - `UNIQUE_VIOLATION`: a unique column already holds the value.
  * - `FOREIGN_KEY_VIOLATION`: a referenced row does not exist or is still in use.
+ * - `FIELD_NOT_UNIQUE`: the field of a unique lookup is not a unique column.
  * - `DATABASE_ERROR`: any other failure.
  */
-export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "DATABASE_ERROR";
+export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "FIELD_NOT_UNIQUE" | "DATABASE_ERROR";
 
 /**
  * Error thrown by {@link Adapter} methods when a database operation fails.
@@ -192,6 +193,21 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @throws {AdapterError} If the operation fails.
 	 */
 	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null>;
+
+	/**
+	 * Fetches a user by the value of a unique field.
+	 *
+	 * The core library types `field` and `value` from the user attributes, but
+	 * types can't tell which fields are unique. Implementations must reject a
+	 * field that isn't, since it could match several users.
+	 *
+	 * @param field - The name of the field: `id` or a user attribute.
+	 * @param value - The value to look for.
+	 * @returns The user, or `null` if no user has that value.
+	 * @throws {AdapterError} If the operation fails, with the code
+	 * `FIELD_NOT_UNIQUE` if the field does not uniquely identify a user.
+	 */
+	findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null>;
 
 	/**
 	 * Updates a user by its id.

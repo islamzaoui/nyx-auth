@@ -132,6 +132,12 @@ export const users = sqliteTable("users", {
 });
 ```
 
+### Unique columns
+
+`nyx.user.findUnique` and `nyx.user.raw.findUnique` accept the columns that are unique on their own: the primary key, and columns with `.unique()` or a single-column `unique()` constraint or `uniqueIndex()`. They are read from the table definition, so there is nothing to configure.
+
+Drizzle's types don't record which columns are unique, so every column is autocompleted and the others throw when called. Composite, partial and expression indexes (e.g. on `lower(email)`) don't count, as they allow several users with the same value.
+
 ### Base columns reference
 
 | Session table    | Type                    |

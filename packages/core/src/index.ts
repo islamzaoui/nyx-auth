@@ -46,7 +46,8 @@ export {
 	type DatabaseUser,
 	type DatabaseUserUpdate,
 } from "./adapter";
+export type { RawUserAPI } from "./api/raw-user";
 export { Nyx, type NyxOptions } from "./core";
 export { NyxError, type NyxErrorCode } from "./errors";
 export { TimeSpan } from "./time-span";
-export type { InferSession, InferUser, NyxSession, NyxUser } from "./types";
+export type { InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";

@@ -9,17 +9,20 @@ import { AdapterError } from "./adapter";
  * - `USER_NOT_FOUND`: the user to create a session for does not exist.
  * - `USER_IN_USE`: the user cannot be deleted because other records still
  *   depend on it.
+ * - `FIELD_NOT_UNIQUE`: `findUnique` was called with a field that is not unique,
+ *   which is a mistake in the code. The `cause` names the field.
  * - `ADAPTER_ERROR`: the adapter failed for any other reason, e.g. the
  *   database is unreachable.
  * - `UNEXPECTED_ERROR`: something other than the adapter failed, e.g. an
  *   attribute mapper threw.
  */
-export type NyxErrorCode = "USER_ALREADY_EXISTS" | "USER_NOT_FOUND" | "USER_IN_USE" | "ADAPTER_ERROR" | "UNEXPECTED_ERROR";
+export type NyxErrorCode = "USER_ALREADY_EXISTS" | "USER_NOT_FOUND" | "USER_IN_USE" | "FIELD_NOT_UNIQUE" | "ADAPTER_ERROR" | "UNEXPECTED_ERROR";
 
 const MESSAGES: Record<NyxErrorCode, string> = {
 	USER_ALREADY_EXISTS: "A user with the same unique attributes already exists",
 	USER_NOT_FOUND: "The user does not exist",
 	USER_IN_USE: "The user cannot be deleted because other records depend on it",
+	FIELD_NOT_UNIQUE: "Users can only be looked up by a unique field",
 	ADAPTER_ERROR: "The adapter failed to complete the operation",
 	UNEXPECTED_ERROR: "An unexpected error occurred",
 };

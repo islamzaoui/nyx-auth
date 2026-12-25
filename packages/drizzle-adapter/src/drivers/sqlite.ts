@@ -7,13 +7,15 @@ import type {
 	DatabaseUser,
 	DatabaseUserUpdate,
 } from "@nyx-auth/core";
-import type { ColumnBaseConfig } from "drizzle-orm";
+import type { Column, ColumnBaseConfig } from "drizzle-orm";
 import { eq, lte } from "drizzle-orm";
 import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
+import { getTableConfig } from "drizzle-orm/sqlite-core";
 import { toAdapterError } from "./errors";
 import type { SessionColumns, UserColumns } from "./rows";
 import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import { getUniqueColumn, uniqueColumns } from "./unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = SQLiteColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }>;
@@ -57,6 +59,7 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 	private db: SQLiteAsyncDatabase<any, any, any>;
 	private sessionTable: SQLiteSessionTable;
 	private userTable: SQLiteUserTable;
+	private uniqueUserColumns: Map<string, Column> | undefined;
 
 	constructor(db: SQLiteAsyncDatabase<any, any, any>, sessionTable: SQLiteSessionTable, userTable: SQLiteUserTable) {
 		this.db = db;
@@ -162,6 +165,22 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 			})
 			.catch((cause) => {
 				throw toAdapterError("sqlite", "findUserById", cause);
+			});
+	}
+
+	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
+		// Read on first use, as the config may reference tables that are not defined yet at construction
+		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
+		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
+
+		return Promise.resolve()
+			.then(() => this.db.select().from(this.userTable).where(eq(column, value)).get())
+			.then((row) => {
+				if (!row) return null;
+				return mapRowToUser<UA["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "findUserByUnique", cause);
 			});
 	}
 

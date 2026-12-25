@@ -2,9 +2,10 @@ import type { Adapter, Attributes } from "../adapter";
 import type { Nyx } from "../core";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
-import type { MappedUserAttributes, NyxUser } from "../types";
+import type { MappedUserAttributes, NyxUser, UserField, UserFieldValue } from "../types";
 import { toNyxUser } from "../types";
 import { stripUserReservedAttributes } from "../utils/attributes";
+import { RawUserAPI } from "./raw-user";
 
 /**
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.
@@ -16,11 +17,18 @@ import { stripUserReservedAttributes } from "../utils/attributes";
  * @typeParam UserAttrs - User attributes exposed to the application.
  */
 export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttributes> {
+	/**
+	 * Fetches users with every stored attribute, including the sensitive ones
+	 * that `mapUserAttributes` leaves out. Never send its results to a client.
+	 */
+	readonly raw: RawUserAPI<UA>;
+
 	private readonly adapter: Adapter<Attributes, UA>;
 	private readonly createId: () => string;
 	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
 
 	constructor(adapter: Adapter<Attributes, UA>, createId: () => string, mapUserAttributes: (attributes: UA["select"]) => UserAttrs) {
+		this.raw = new RawUserAPI(adapter);
 		this.adapter = adapter;
 		this.createId = createId;
 		this.mapUserAttributes = mapUserAttributes;
@@ -84,6 +92,39 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 			return toNyxUser(user, this.mapUserAttributes);
 		} catch (cause) {
 			throw toNyxError(cause);
+		}
+	}
+
+	/**
+	 * Fetches a user by a unique field and returns the public user shape.
+	 *
+	 * Every stored field is accepted by the types, since they can't tell which
+	 * ones are unique. The adapter rejects the others when called.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const user = await nyx.user.findUnique("email", email);
+	 * ```
+	 *
+	 * @param field - The name of a unique field.
+	 * @param value - The value to look for, compared as is.
+	 * @returns The user (with `mapUserAttributes` applied), or `null` if no user
+	 * has that value.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `FIELD_NOT_UNIQUE` if the field is not unique.
+	 */
+	async findUnique<Field extends UserField<UA["select"]>>(
+		field: Field,
+		value: UserFieldValue<UA["select"], Field>
+	): Promise<NyxUser<UserAttrs> | null> {
+		try {
+			const user = await this.adapter.findUserByUnique(field, value);
+			if (!user) return null;
+
+			return toNyxUser(user, this.mapUserAttributes);
+		} catch (cause) {
+			throw toNyxError(cause, { FIELD_NOT_UNIQUE: "FIELD_NOT_UNIQUE" });
 		}
 	}
 

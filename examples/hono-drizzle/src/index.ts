@@ -1,13 +1,10 @@
 import { getConnInfo } from "@hono/bun";
 import { NyxError } from "@nyx-auth/core";
-import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 
-import { db } from "@/lib/db";
-import { users } from "@/lib/db/schema";
 import { nyx } from "@/lib/nyx";
 import { loginSchema, registerSchema } from "@/lib/schema";
 import { auth, SESSION_COOKIE } from "@/middlewares/auth";
@@ -19,10 +16,6 @@ import { validator } from "@/middlewares/validator";
 const DUMMY_PASSWORD_HASH = await Bun.password.hash(crypto.randomUUID());
 
 const INTERNAL_ERROR = { code: "INTERNAL_ERROR", message: "Something went wrong" } as const;
-
-function findUserByEmail(email: string) {
-	return db.select().from(users).where(eq(users.email, email)).get();
-}
 
 async function createSession(c: Context, userId: string) {
 	const connInfo = getConnInfo(c);
@@ -45,7 +38,7 @@ const app = new Hono()
 		const { email, password } = c.req.valid("json");
 		const emailTaken = { code: "EMAIL_TAKEN", message: "An account with this email already exists" } as const;
 
-		if (findUserByEmail(email)) {
+		if (await nyx.user.findUnique("email", email)) {
 			return c.json(emailTaken, 409);
 		}
 
@@ -66,7 +59,8 @@ const app = new Hono()
 	.post("/auth/sign-in", validator("json", loginSchema), async (c) => {
 		const { email, password } = c.req.valid("json");
 
-		const account = findUserByEmail(email);
+		// `raw` includes the password hash, which must not leave this handler
+		const account = await nyx.user.raw.findUnique("email", email);
 		const validPassword = await Bun.password.verify(password, account?.passwordHash ?? DUMMY_PASSWORD_HASH);
 		if (!account || !validPassword) {
 			return c.json({ code: "INVALID_CREDENTIALS", message: "Invalid email or password" }, 401);

@@ -72,6 +72,23 @@ export type InferSession<N extends { session: { validateToken(token: string): Pr
  */
 export type InferUser<N extends { user: { get(id: string): Promise<object | null> } }> = NonNullable<Awaited<ReturnType<N["user"]["get"]>>>;
 
+/**
+ * The unmapped user type of a `Nyx` instance, with every stored attribute.
+ *
+ * ```ts
+ * export type RawUser = InferRawUser<typeof nyx>;
+ * ```
+ */
+export type InferRawUser<N extends { user: { raw: { get(id: string): Promise<object | null> } } }> = NonNullable<
+	Awaited<ReturnType<N["user"]["raw"]["get"]>>
+>;
+
+/** The fields of a stored user. Which of them are unique is only known to the adapter, at runtime. */
+export type UserField<Select extends object> = Extract<keyof NyxUser<Select>, string>;
+
+/** The value to look a user up by. Never `null`, which any number of users can have in a unique column. */
+export type UserFieldValue<Select extends object, Field extends UserField<Select>> = NonNullable<NyxUser<Select>[Field]>;
+
 /** The session {@link Attributes} of an adapter, read from the method that takes and returns them. */
 export type AdapterSessionAttributes<A> = A extends {
 	insertSession(session: { attributes: infer Insert extends object }): Promise<{ attributes: infer Select extends object }>;
