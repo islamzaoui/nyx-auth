@@ -2,16 +2,19 @@
 	"name": "hono-bun",
 	"private": true,
 	"scripts": {
-		"dev": "bun --watch src/index.ts",
+		"dev": "bun --hot src/index.ts",
+		"test": "bun test",
 		"typecheck": "bun check",
-		"generate": "drizzle-kit generate"
+		"db:generate": "drizzle-kit generate"
 	},
 	"dependencies": {
-		"@libsql/client": "0.17.4",
+		"@hono/bun": "1.0.3",
+		"@hono/zod-validator": "0.9.2",
 		"@nyx-auth/core": "workspace:*",
 		"@nyx-auth/drizzle-adapter": "workspace:*",
 		"drizzle-orm": "catalog:",
-		"hono": "4.12.31"
+		"hono": "5.0.5",
+		"zod": "4.6.7"
 	},
 	"devDependencies": {
 		"@nyx-auth/tsconfig": "workspace:*",
