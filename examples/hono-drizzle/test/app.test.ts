@@ -119,7 +119,7 @@ describe("POST /auth/sign-up", () => {
 
 	test("returns 500 when the user cannot be created", async () => {
 		const consoleError = silenceConsoleError();
-		spyOn(nyx.user, "create").mockRejectedValue(new NyxError({ code: "DATABASE_ERROR" }));
+		spyOn(nyx.user, "create").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
 		const res = await postSignUp({
 			email: uniqueEmail(),
 			password: PASSWORD,
@@ -180,7 +180,7 @@ describe("POST /auth/sign-in", () => {
 	test("returns 500 without a cookie when the session cannot be created", async () => {
 		const { email } = await signUp();
 		const consoleError = silenceConsoleError();
-		spyOn(nyx.session, "create").mockRejectedValue(new NyxError({ code: "DATABASE_ERROR" }));
+		spyOn(nyx.session, "create").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
 		const res = await postSignIn({ email, password: PASSWORD });
 
 		expect(res.status).toBe(500);
@@ -242,7 +242,7 @@ describe("GET /auth/session", () => {
 	test("returns 500 and keeps the cookie when validation fails", async () => {
 		const { cookie } = await signUp();
 		const consoleError = silenceConsoleError();
-		spyOn(nyx.session, "validateToken").mockRejectedValue(new NyxError({ code: "DATABASE_ERROR" }));
+		spyOn(nyx.session, "validateToken").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
 		const res = await getSession(cookie);
 
 		expect(res.status).toBe(500);
@@ -281,7 +281,7 @@ describe("POST /auth/sign-out", () => {
 	test("returns 500 and keeps the cookie when invalidation fails", async () => {
 		const { cookie } = await signUp();
 		const consoleError = silenceConsoleError();
-		spyOn(nyx.session, "invalidate").mockRejectedValue(new NyxError({ code: "DATABASE_ERROR" }));
+		spyOn(nyx.session, "invalidate").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
 		const res = await postSignOut(cookie);
 
 		expect(res.status).toBe(500);

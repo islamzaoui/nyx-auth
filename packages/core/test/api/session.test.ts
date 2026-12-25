@@ -81,14 +81,14 @@ describe("nyx.session.create", () => {
 		adapter.fail("insertSession");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.session.create("user-1", {})).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.session.create("user-1", {})).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 
 	test("rejects an unknown user without storing a session", async () => {
 		const adapter = new MockAdapter();
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.session.create("missing", {})).rejects.toMatchObject({ name: "NyxError", code: "FOREIGN_KEY_VIOLATION" });
+		await expect(nyx.session.create("missing", {})).rejects.toMatchObject({ name: "NyxError", code: "USER_NOT_FOUND" });
 		expect(adapter.sessions.size).toBe(0);
 	});
 });
@@ -246,7 +246,7 @@ describe("nyx.session.validateToken", () => {
 
 		await expect(nyx.session.validateToken(`${"a".repeat(32)}.${"a".repeat(32)}`)).rejects.toMatchObject({
 			name: "NyxError",
-			code: "DATABASE_ERROR",
+			code: "ADAPTER_ERROR",
 		});
 	});
 });
@@ -308,7 +308,7 @@ describe("nyx.session.updateAttributes", () => {
 
 		await expect(nyx.session.updateAttributes("session-1", { ipAddress: "1.1.1.1" })).rejects.toMatchObject({
 			name: "NyxError",
-			code: "DATABASE_ERROR",
+			code: "ADAPTER_ERROR",
 		});
 	});
 });
@@ -337,6 +337,6 @@ describe("nyx.session.invalidateExpiredSessions", () => {
 		adapter.fail("deleteExpiredSessions");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.session.invalidateExpiredSessions()).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.session.invalidateExpiredSessions()).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 });

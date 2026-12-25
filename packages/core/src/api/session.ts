@@ -81,14 +81,14 @@ export class SessionAPI<
 	 * @param attributes - Session attributes to store.
 	 * @returns The session token and value.
 	 * @throws {NyxError} If the operation fails, with the code
-	 * `FOREIGN_KEY_VIOLATION` if the user does not exist.
+	 * `USER_NOT_FOUND` if the user does not exist.
 	 */
 	async create(userId: string, attributes: A["insert"]): Promise<{ token: string; value: NyxSession<SessionAttrs, UserAttrs> }> {
 		try {
 			// Not left to the insert below: databases that don't enforce foreign
 			// keys would store a session that can never be validated.
 			const user = await this.adapter.findUserById(userId);
-			if (!user) throw new NyxError({ code: "FOREIGN_KEY_VIOLATION" });
+			if (!user) throw new NyxError({ code: "USER_NOT_FOUND" });
 
 			const now = this.now();
 

@@ -86,8 +86,8 @@ export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "D
 /**
  * Error thrown by {@link Adapter} methods when a database operation fails.
  *
- * The `code` is passed on to the application through `NyxError`, and defaults
- * to `DATABASE_ERROR`. The original error is available via {@link Error.cause}.
+ * nyx-auth translates the `code` into the `NyxError` thrown to the
+ * application. It defaults to `DATABASE_ERROR`. The original error is available via {@link Error.cause}.
  */
 export class AdapterError extends Error {
 	override readonly name = "AdapterError";

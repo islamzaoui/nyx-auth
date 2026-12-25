@@ -57,7 +57,7 @@ const app = new Hono()
 			return c.json({ session }, 201);
 		} catch (error) {
 			// A concurrent sign-up took the email after the check above
-			if (NyxError.is("UNIQUE_VIOLATION", error)) {
+			if (NyxError.is("USER_ALREADY_EXISTS", error)) {
 				return c.json(emailTaken, 409);
 			}
 			throw error;

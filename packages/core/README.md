@@ -129,7 +129,7 @@ import { NyxError } from "@nyx-auth/core";
 try {
 	await nyx.user.create({ email, passwordHash });
 } catch (error) {
-	if (NyxError.is("UNIQUE_VIOLATION", error)) {
+	if (NyxError.is("USER_ALREADY_EXISTS", error)) {
 		// The email is already taken
 		return;
 	}
@@ -137,12 +137,13 @@ try {
 }
 ```
 
-| Code                    | Meaning                                                                                         |
-| ----------------------- | ----------------------------------------------------------------------------------------------- |
-| `UNIQUE_VIOLATION`      | A unique column already holds the value, e.g. the email is taken                                |
-| `FOREIGN_KEY_VIOLATION` | A referenced row does not exist or is still in use, e.g. creating a session for an unknown user |
-| `DATABASE_ERROR`        | The database operation failed for any other reason                                              |
-| `UNEXPECTED_ERROR`      | Something other than the database failed, e.g. an attribute mapper threw                        |
+| Code                  | Meaning                                                                        |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `USER_ALREADY_EXISTS` | Another user already has one of the unique attributes, e.g. the email is taken |
+| `USER_NOT_FOUND`      | The user to create a session for does not exist                                |
+| `USER_IN_USE`         | The user cannot be deleted because other records still depend on it            |
+| `ADAPTER_ERROR`       | The adapter failed for any other reason, e.g. the database is unreachable      |
+| `UNEXPECTED_ERROR`    | Something other than the adapter failed, e.g. an attribute mapper threw        |
 
 The original error is available via `error.cause`.
 
@@ -213,7 +214,7 @@ class MyAdapter implements Adapter<Attributes<{ ipAddress: string }>, Attributes
 }
 ```
 
-Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION` or the default `DATABASE_ERROR`), which `NyxError` passes on to the application.
+Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION` or the default `DATABASE_ERROR`), which nyx-auth translates into the `NyxError` thrown to the application.
 
 ## API
 
@@ -244,7 +245,7 @@ deterministically instead of sleeping against the real clock.
 | `updateAttributes(sessionId, attributes)` | `void`                         |
 
 `create` fetches the user before storing the session, and throws a `NyxError` with
-the code `FOREIGN_KEY_VIOLATION` if it does not exist.
+the code `USER_NOT_FOUND` if it does not exist.
 
 ### `nyx.user`
 

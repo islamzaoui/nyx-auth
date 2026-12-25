@@ -41,7 +41,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 *
 	 * @param attributes - User attributes to store.
 	 * @returns The created user (with `mapUserAttributes` applied).
-	 * @throws {NyxError} If the operation fails.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `USER_ALREADY_EXISTS` if a unique attribute is taken.
 	 */
 	async create(attributes: UA["insert"]): Promise<NyxUser<UserAttrs>> {
 		try {
@@ -54,7 +55,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 
 			return toNyxUser(insertResult, this.mapUserAttributes);
 		} catch (cause) {
-			throw toNyxError(cause);
+			throw toNyxError(cause, { UNIQUE_VIOLATION: "USER_ALREADY_EXISTS" });
 		}
 	}
 
@@ -92,7 +93,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 * @param id - The id of the user to update.
 	 * @param attributes - The attributes to update. The reserved `id` column
 	 * is ignored.
-	 * @throws {NyxError} If the operation fails.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `USER_ALREADY_EXISTS` if a unique attribute is taken.
 	 */
 	async updateAttributes(id: string, attributes: Partial<UA["insert"]>): Promise<void> {
 		try {
@@ -100,7 +102,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 				attributes: stripUserReservedAttributes(attributes),
 			});
 		} catch (cause) {
-			throw toNyxError(cause);
+			throw toNyxError(cause, { UNIQUE_VIOLATION: "USER_ALREADY_EXISTS" });
 		}
 	}
 
@@ -112,7 +114,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 * fails, the user remains with no active sessions.
 	 *
 	 * @param id - The id of the user to delete.
-	 * @throws {NyxError} If the operation fails.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `USER_IN_USE` if other records still depend on the user.
 	 */
 	async delete(id: string): Promise<void> {
 		try {
@@ -120,7 +123,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 
 			await this.adapter.deleteUserById(id);
 		} catch (cause) {
-			throw toNyxError(cause);
+			throw toNyxError(cause, { FOREIGN_KEY_VIOLATION: "USER_IN_USE" });
 		}
 	}
 }

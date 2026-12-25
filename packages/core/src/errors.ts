@@ -4,20 +4,23 @@ import { AdapterError } from "./adapter";
 /**
  * The reason a {@link NyxError} was thrown.
  *
- * - `UNIQUE_VIOLATION`: a unique column already holds the value, e.g. the
- *   email is taken.
- * - `FOREIGN_KEY_VIOLATION`: a referenced row does not exist or is still in
- *   use, e.g. creating a session for an unknown user.
- * - `DATABASE_ERROR`: the database operation failed for any other reason.
- * - `UNEXPECTED_ERROR`: something other than the database failed, e.g. an
+ * - `USER_ALREADY_EXISTS`: another user already has one of the unique
+ *   attributes, e.g. the email is taken.
+ * - `USER_NOT_FOUND`: the user to create a session for does not exist.
+ * - `USER_IN_USE`: the user cannot be deleted because other records still
+ *   depend on it.
+ * - `ADAPTER_ERROR`: the adapter failed for any other reason, e.g. the
+ *   database is unreachable.
+ * - `UNEXPECTED_ERROR`: something other than the adapter failed, e.g. an
  *   attribute mapper threw.
  */
-export type NyxErrorCode = AdapterErrorCode | "UNEXPECTED_ERROR";
+export type NyxErrorCode = "USER_ALREADY_EXISTS" | "USER_NOT_FOUND" | "USER_IN_USE" | "ADAPTER_ERROR" | "UNEXPECTED_ERROR";
 
 const MESSAGES: Record<NyxErrorCode, string> = {
-	UNIQUE_VIOLATION: "A unique constraint was violated",
-	FOREIGN_KEY_VIOLATION: "A foreign key constraint was violated",
-	DATABASE_ERROR: "A database operation failed",
+	USER_ALREADY_EXISTS: "A user with the same unique attributes already exists",
+	USER_NOT_FOUND: "The user does not exist",
+	USER_IN_USE: "The user cannot be deleted because other records depend on it",
+	ADAPTER_ERROR: "The adapter failed to complete the operation",
 	UNEXPECTED_ERROR: "An unexpected error occurred",
 };
 
@@ -46,7 +49,7 @@ export class NyxError extends Error {
 	 * try {
 	 * 	await nyx.user.create({ email, passwordHash });
 	 * } catch (error) {
-	 * 	if (NyxError.is("UNIQUE_VIOLATION", error)) {
+	 * 	if (NyxError.is("USER_ALREADY_EXISTS", error)) {
 	 * 		// the email is already taken
 	 * 	}
 	 * }
@@ -61,8 +64,15 @@ export class NyxError extends Error {
 	}
 }
 
-/** Wraps a caught error, keeping the code reported by the adapter. A `NyxError` is returned as is. */
-export function toNyxError(cause: unknown): NyxError {
+/**
+ * Wraps a caught error. A `NyxError` is returned as is.
+ *
+ * @param cause - The caught value.
+ * @param codes - What the adapter's error codes mean for the operation that
+ * failed. Codes left out become `ADAPTER_ERROR`.
+ */
+export function toNyxError(cause: unknown, codes: Partial<Record<AdapterErrorCode, NyxErrorCode>> = {}): NyxError {
 	if (cause instanceof NyxError) return cause;
-	return new NyxError({ code: cause instanceof AdapterError ? cause.code : "UNEXPECTED_ERROR", cause });
+	if (cause instanceof AdapterError) return new NyxError({ code: codes[cause.code] ?? "ADAPTER_ERROR", cause });
+	return new NyxError({ code: "UNEXPECTED_ERROR", cause });
 }

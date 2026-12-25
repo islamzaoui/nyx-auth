@@ -62,29 +62,42 @@ describe("nyx.user.create", () => {
 		adapter.fail("insertUser");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.create({ email: "a@b.c" })).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.user.create({ email: "a@b.c" })).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 });
 
 describe("NyxError", () => {
 	test("is() matches only a NyxError with the given code", () => {
-		const error: unknown = new NyxError({ code: "UNIQUE_VIOLATION" });
+		const error: unknown = new NyxError({ code: "USER_ALREADY_EXISTS" });
 
-		expect(NyxError.is("UNIQUE_VIOLATION", error)).toBe(true);
-		expect(NyxError.is("DATABASE_ERROR", error)).toBe(false);
-		expect(NyxError.is("UNIQUE_VIOLATION", { code: "UNIQUE_VIOLATION" })).toBe(false);
-		expect(NyxError.is("UNIQUE_VIOLATION", undefined)).toBe(false);
+		expect(NyxError.is("USER_ALREADY_EXISTS", error)).toBe(true);
+		expect(NyxError.is("ADAPTER_ERROR", error)).toBe(false);
+		expect(NyxError.is("USER_ALREADY_EXISTS", { code: "USER_ALREADY_EXISTS" })).toBe(false);
+		expect(NyxError.is("USER_ALREADY_EXISTS", undefined)).toBe(false);
 	});
 
-	test("keeps the code and error reported by the adapter", async () => {
+	test("translates the adapter's code for each operation and keeps its error as the cause", async () => {
 		const adapter = new MockAdapter();
-		const cause = new AdapterError({ operation: "insertUser", code: "UNIQUE_VIOLATION", cause: new Error("duplicate") });
-		adapter.insertUser = () => Promise.reject(cause);
+		const duplicate = new AdapterError({ operation: "test", code: "UNIQUE_VIOLATION", cause: new Error("duplicate") });
+		const referenced = new AdapterError({ operation: "test", code: "FOREIGN_KEY_VIOLATION", cause: new Error("referenced") });
 		const nyx = createNyx(adapter);
 
-		const error = await nyx.user.create({ email: "a@b.c" }).catch((err: unknown) => err);
-		expect(error).toBeInstanceOf(NyxError);
-		expect(error).toMatchObject({ code: "UNIQUE_VIOLATION", cause });
+		adapter.insertUser = () => Promise.reject(duplicate);
+		await expect(nyx.user.create({ email: "a@b.c" })).rejects.toMatchObject({ code: "USER_ALREADY_EXISTS", cause: duplicate });
+
+		adapter.updateUserbyId = () => Promise.reject(duplicate);
+		await expect(nyx.user.updateAttributes("user-1", { email: "a@b.c" })).rejects.toMatchObject({ code: "USER_ALREADY_EXISTS", cause: duplicate });
+
+		adapter.deleteUserById = () => Promise.reject(referenced);
+		await expect(nyx.user.delete("user-1")).rejects.toMatchObject({ code: "USER_IN_USE", cause: referenced });
+	});
+
+	test("uses ADAPTER_ERROR when the adapter's code has no meaning for the operation", async () => {
+		const adapter = new MockAdapter();
+		const cause = new AdapterError({ operation: "insertUser", code: "FOREIGN_KEY_VIOLATION", cause: new Error("missing") });
+		adapter.insertUser = () => Promise.reject(cause);
+
+		await expect(createNyx(adapter).user.create({ email: "a@b.c" })).rejects.toMatchObject({ code: "ADAPTER_ERROR", cause });
 	});
 
 	test("uses UNEXPECTED_ERROR when something other than the adapter fails", async () => {
@@ -121,7 +134,7 @@ describe("nyx.user.get", () => {
 		adapter.fail("findUserById");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.get("user-1")).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.user.get("user-1")).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 });
 
@@ -145,7 +158,7 @@ describe("nyx.user.updateAttributes", () => {
 		adapter.fail("updateUserbyId");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.updateAttributes("user-1", { email: "new@b.c" })).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.user.updateAttributes("user-1", { email: "new@b.c" })).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 });
 
@@ -170,7 +183,7 @@ describe("nyx.user.delete", () => {
 		adapter.fail("deleteSessionsByUserId");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.delete("user-1")).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.user.delete("user-1")).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 		expect(adapter.users.has("user-1")).toBe(true);
 		expect(adapter.sessions.has("session-1")).toBe(true);
 	});
@@ -182,7 +195,7 @@ describe("nyx.user.delete", () => {
 		adapter.fail("deleteUserById");
 		const nyx = createNyx(adapter);
 
-		await expect(nyx.user.delete("user-1")).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
+		await expect(nyx.user.delete("user-1")).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 		expect(adapter.users.has("user-1")).toBe(true);
 		expect(adapter.sessions.size).toBe(0);
 	});
