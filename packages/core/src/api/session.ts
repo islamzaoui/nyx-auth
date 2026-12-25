@@ -1,6 +1,7 @@
 import type { Adapter, Attributes, DatabaseSession } from "../adapter";
 import type { Nyx, NyxOptions } from "../core";
-import { UnexpectedError } from "../errors";
+import type { NyxError } from "../errors";
+import { toNyxError } from "../errors";
 import type { TimeSpan } from "../time-span";
 import { stripSessionReservedAttributes } from "../utils/attributes";
 import { constantTimeEqual, generateSessionId, hashSecret } from "../utils/crypto";
@@ -20,8 +21,7 @@ const DUMMY_SECRET_HASH = new Uint8Array(32);
  * The session API, accessed through `nyx.session.*` on a {@link Nyx} instance.
  *
  * Handles creating, validating, invalidating and updating sessions. Public
- * methods never throw — on failure they return an {@link UnexpectedError}
- * instead. Check with `result instanceof Error`.
+ * methods throw a {@link NyxError} on failure.
  *
  * @typeParam Select - Session attributes as stored in the database.
  * @typeParam Insert - Session attributes accepted when creating a session.
@@ -85,9 +85,6 @@ export class SessionAPI<
 	 *
 	 * ```ts
 	 * const result = await nyx.session.create(userId, { ipAddress: "127.0.0.1" });
-	 * if (result instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
 	 * setCookie(c, "session", result.token, {
 	 * 	httpOnly: true,
 	 * 	secure: true,
@@ -98,9 +95,10 @@ export class SessionAPI<
 	 *
 	 * @param userId - The id of the user the session belongs to.
 	 * @param attributes - Session attributes to store.
-	 * @returns The session token and value, or an {@link UnexpectedError} on failure.
+	 * @returns The session token and value.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async create(userId: string, attributes: Insert): Promise<{ token: string; value: Session<SessionAttrs> } | UnexpectedError> {
+	async create(userId: string, attributes: Insert): Promise<{ token: string; value: Session<SessionAttrs> }> {
 		try {
 			const now = this.now();
 
@@ -118,16 +116,13 @@ export class SessionAPI<
 				lastVerifiedAt: now,
 				attributes: stripSessionReservedAttributes(attributes),
 			});
-			if (insertResult instanceof Error) {
-				return new UnexpectedError(insertResult);
-			}
 
 			return {
 				token,
 				value: this.toPublicSession(insertResult),
 			};
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 
@@ -144,9 +139,6 @@ export class SessionAPI<
 	 *
 	 * ```ts
 	 * const result = await nyx.session.validateToken(token);
-	 * if (result instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
 	 * if (!result) {
 	 * 	// not authenticated
 	 * }
@@ -154,13 +146,18 @@ export class SessionAPI<
 	 * ```
 	 *
 	 * @param token - The session token, e.g. read from a cookie.
-	 * @returns The validated session and its user, `null` if invalid, or an {@link UnexpectedError} on failure.
+	 * @returns The validated session and its user, or `null` if invalid.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null | UnexpectedError> {
-		return this.validateTokenInternal(token).catch((cause) => new UnexpectedError(cause));
+	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
+		try {
+			return await this.validateTokenInternal(token);
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
 	}
 
-	private async validateTokenInternal(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null | UnexpectedError> {
+	private async validateTokenInternal(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
 		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
 
 		const tokenParts = token.split(".");
@@ -171,9 +168,6 @@ export class SessionAPI<
 		const now = this.now();
 
 		const combined = await this.adapter.findSessionWithUserById(sessionId);
-		if (combined instanceof Error) {
-			return new UnexpectedError(combined);
-		}
 		if (!combined) {
 			// Timing equalization: the real path below hashes the supplied
 			// secret and constant-time compares it against the stored hash.
@@ -207,13 +201,12 @@ export class SessionAPI<
 
 		let lastVerifiedAt = dbSession.lastVerifiedAt;
 		if (this.activityCheckInterval.elapsedSince(dbSession.lastVerifiedAt, now)) {
-			// The refresh is a best-effort write: whether the adapter returns
-			// an error or throws, the session stays valid and keeps its
-			// previous lastVerifiedAt.
-			const result = await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now }).catch((err) => new UnexpectedError(err));
-			if (!(result instanceof Error)) {
+			// The refresh is a best-effort write: if it fails, the session stays
+			// valid and keeps its previous lastVerifiedAt.
+			try {
+				await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now });
 				lastVerifiedAt = now;
-			}
+			} catch {}
 		}
 
 		return {
@@ -232,19 +225,21 @@ export class SessionAPI<
 	 *
 	 * ```ts
 	 * const result = await nyx.session.validateToken(token);
-	 * if (result && !(result instanceof Error)) {
+	 * if (result) {
 	 * 	await nyx.session.invalidate(result.session.id);
 	 * }
 	 * ```
 	 *
 	 * @param id - The id of the session to delete.
-	 * @returns `true` if the session was deleted, `false` if it did not exist, or an {@link UnexpectedError} on failure.
+	 * @returns `true` if the session was deleted, or `false` if it did not exist.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async invalidate(id: string): Promise<boolean | UnexpectedError> {
-		return this.adapter
-			.deleteSessionById(id)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidate(id: string): Promise<boolean> {
+		try {
+			return await this.adapter.deleteSessionById(id);
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
 	}
 
 	/**
@@ -255,14 +250,16 @@ export class SessionAPI<
 	 * deleted lazily when their token is re-presented, so call this regularly
 	 * (e.g. on a cron job) to stop stale rows from accumulating.
 	 *
-	 * @returns The number of sessions deleted, or an {@link UnexpectedError} on failure.
+	 * @returns The number of sessions deleted.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async invalidateExpiredSessions(): Promise<number | UnexpectedError> {
-		const olderThan = new Date(this.now().getTime() - this.inactivityTimeout.milliseconds());
-		return this.adapter
-			.deleteExpiredSessions(olderThan)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidateExpiredSessions(): Promise<number> {
+		try {
+			const olderThan = new Date(this.now().getTime() - this.inactivityTimeout.milliseconds());
+			return await this.adapter.deleteExpiredSessions(olderThan);
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
 	}
 
 	/**
@@ -272,13 +269,15 @@ export class SessionAPI<
 	 * {@link UserAPI#delete} already invalidates the user's sessions.
 	 *
 	 * @param userId - The id of the user whose sessions to delete.
-	 * @returns `true` if at least one session was deleted, `false` otherwise, or an {@link UnexpectedError} on failure.
+	 * @returns `true` if at least one session was deleted, or `false` otherwise.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async invalidateAll(userId: string): Promise<boolean | UnexpectedError> {
-		return this.adapter
-			.deleteSessionsByUserId(userId)
-			.then((result) => (result instanceof Error ? new UnexpectedError(result) : result))
-			.catch((cause) => new UnexpectedError(cause));
+	async invalidateAll(userId: string): Promise<boolean> {
+		try {
+			return await this.adapter.deleteSessionsByUserId(userId);
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
 	}
 
 	/**
@@ -291,26 +290,22 @@ export class SessionAPI<
 	 * @param sessionId - The id of the session to update.
 	 * @param attributes - The attributes to update. Reserved columns (`id`,
 	 * `userId`, `secretHash`, `createdAt`, `lastVerifiedAt`) are ignored.
-	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async updateAttributes(sessionId: string, attributes: Partial<Select>): Promise<undefined | UnexpectedError> {
+	async updateAttributes(sessionId: string, attributes: Partial<Select>): Promise<void> {
 		try {
-			const result = await this.adapter.updateSessionbyId(sessionId, {
+			await this.adapter.updateSessionbyId(sessionId, {
 				attributes: stripSessionReservedAttributes(attributes),
 			});
-			if (result instanceof Error) {
-				return new UnexpectedError(result);
-			}
-			return undefined;
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 
 	private async checkSessionExpiry(session: DatabaseSession<Select>, now: Date): Promise<DatabaseSession<Select> | null> {
 		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
-			// whether the deletion write succeeds or throws, so failures are
+			// whether the deletion write succeeds, so failures are
 			// ignored and the row is retried on the next validation.
 			await this.adapter.deleteSessionById(session.id).catch((_err) => {});
 			return null;

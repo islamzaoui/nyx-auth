@@ -1,8 +1,8 @@
 import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
-import { AdapterError } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
+import { toAdapterError } from "./errors";
 import type { SessionRow, UserRow } from "./rows";
 import { isSessionRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
@@ -197,7 +197,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
 		return this.db
 			.insert(this.sessionTable)
 			.values({
@@ -209,18 +209,16 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 				...stripSessionReservedAttributes(session.attributes),
 			})
 			.returning()
-			.then(([row]) =>
-				row
-					? mapRowToSession<A["select"]>(row)
-					: new AdapterError({ operation: "insertSession", cause: new Error("Failed to retrieve inserted session") })
-			)
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted session");
+				return mapRowToSession<A["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "insertSession", cause);
+			});
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -228,44 +226,52 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 		if (session.createdAt !== undefined) values.createdAt = session.createdAt;
 		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
 
-		if (Object.keys(values).length === 0) return undefined;
+		if (Object.keys(values).length === 0) return;
 
 		return this.db
 			.update(this.sessionTable)
 			.set(values)
 			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "updateSessionbyId", cause);
+			});
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
+	async deleteSessionById(sessionId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.id, sessionId))
 			.returning({ id: this.sessionTable.id })
 			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("postgres", "deleteSessionById", cause);
+			});
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.userId, userId))
 			.returning({ id: this.sessionTable.id })
 			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+			.catch((cause) => {
+				throw toAdapterError("postgres", "deleteSessionsByUserId", cause);
+			});
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
+	async deleteExpiredSessions(olderThan: Date): Promise<number> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
 			.returning({ id: this.sessionTable.id })
 			.then((deleted) => deleted.length)
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+			.catch((cause) => {
+				throw toAdapterError("postgres", "deleteExpiredSessions", cause);
+			});
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
 		return this.db
 			.insert(this.userTable)
 			.values({
@@ -273,13 +279,16 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 				...stripUserReservedAttributes(user.attributes),
 			})
 			.returning()
-			.then(([row]) =>
-				row ? mapRowToUser<UA["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
-			)
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted user");
+				return mapRowToUser<UA["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "insertUser", cause);
+			});
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -289,32 +298,36 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 				if (!row) return null;
 				return mapRowToUser<UA["select"]>(row);
 			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("postgres", "findUserById", cause);
+			});
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void> {
 		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return undefined;
+		if (Object.keys(values).length === 0) return;
 
 		return this.db
 			.update(this.userTable)
 			.set(values)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "updateUserbyId", cause);
+			});
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
+	async deleteUserById(userId: string): Promise<void> {
 		return this.db
 			.delete(this.userTable)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("postgres", "deleteUserById", cause);
+			});
 	}
 
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -345,6 +358,8 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 
 				return { session: dbSession, user: dbUser };
 			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("postgres", "findSessionWithUserById", cause);
+			});
 	}
 }

@@ -1,8 +1,10 @@
 import { getConnInfo } from "@hono/bun";
+import { NyxError } from "@nyx-auth/core";
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
+import { HTTPException } from "hono/http-exception";
 
 import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
@@ -28,9 +30,6 @@ async function createSession(c: Context, userId: string) {
 		ipAddress: connInfo.remote.address ?? "unknown",
 		userAgent: c.req.header("user-agent") ?? "unknown",
 	});
-	if (result instanceof Error) {
-		return result;
-	}
 
 	setCookie(c, SESSION_COOKIE, result.token, {
 		httpOnly: true,
@@ -50,19 +49,19 @@ const app = new Hono()
 			return c.json(emailTaken, 409);
 		}
 
-		const user = await nyx.user.create({ email, passwordHash: await Bun.password.hash(password) });
-		if (user instanceof Error) {
-			console.error("Failed to create user:", user);
-			return c.json(INTERNAL_ERROR, 500);
-		}
+		const passwordHash = await Bun.password.hash(password);
+		try {
+			const user = await nyx.user.create({ email, passwordHash });
+			const session = await createSession(c, user.id);
 
-		const session = await createSession(c, user.id);
-		if (session instanceof Error) {
-			console.error("Failed to create session:", session);
-			return c.json(INTERNAL_ERROR, 500);
+			return c.json({ user, session }, 201);
+		} catch (error) {
+			// A concurrent sign-up took the email after the check above
+			if (NyxError.is("UNIQUE_VIOLATION", error)) {
+				return c.json(emailTaken, 409);
+			}
+			throw error;
 		}
-
-		return c.json({ user, session }, 201);
 	})
 	.post("/auth/sign-in", validator("json", loginSchema), async (c) => {
 		const { email, password } = c.req.valid("json");
@@ -74,31 +73,33 @@ const app = new Hono()
 		}
 
 		const user = await nyx.user.get(account.id);
-		if (!user || user instanceof Error) {
-			console.error("Failed to fetch user:", user);
+		if (!user) {
+			console.error("User not found:", account.id);
 			return c.json(INTERNAL_ERROR, 500);
 		}
 
 		const session = await createSession(c, user.id);
-		if (session instanceof Error) {
-			console.error("Failed to create session:", session);
-			return c.json(INTERNAL_ERROR, 500);
-		}
 
 		return c.json({ user, session }, 200);
 	})
 	.post("/auth/sign-out", auth, async (c) => {
 		if (c.var.session) {
-			const result = await nyx.session.invalidate(c.var.session.id);
-			if (result instanceof Error) {
-				console.error("Failed to invalidate session:", result);
-				return c.json(INTERNAL_ERROR, 500);
-			}
+			await nyx.session.invalidate(c.var.session.id);
 		}
 
 		deleteCookie(c, SESSION_COOKIE, { path: "/" });
 		return c.body(null, 204);
 	})
 	.get("/auth/session", auth, requireAuth, (c) => c.json({ user: c.var.user, session: c.var.session }, 200));
+
+app.onError((error, c) => {
+	// Thrown by Hono itself, e.g. a 400 for a malformed JSON body
+	if (error instanceof HTTPException) {
+		return error.getResponse();
+	}
+
+	console.error(error);
+	return c.json(INTERNAL_ERROR, 500);
+});
 
 export default app;

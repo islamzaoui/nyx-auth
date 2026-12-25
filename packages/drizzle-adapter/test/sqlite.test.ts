@@ -7,10 +7,9 @@ import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 import { DrizzleAdapter } from "../src";
 
-function expectResult<T>(result: T): Exclude<NonNullable<T>, Error> {
-	expect(result).not.toBeInstanceOf(Error);
+function expectResult<T>(result: T): NonNullable<T> {
 	expect(result).not.toBeNull();
-	return result as Exclude<NonNullable<T>, Error>;
+	return result as NonNullable<T>;
 }
 
 function createAdapter() {
@@ -47,7 +46,7 @@ function createAdapter() {
 }
 
 async function insertSession(adapter: DrizzleAdapter, id: string, userId: string, lastVerifiedAt: Date) {
-	const result = await adapter.insertSession({
+	return adapter.insertSession({
 		id,
 		userId,
 		secretHash: new Uint8Array(32).fill(1),
@@ -55,18 +54,14 @@ async function insertSession(adapter: DrizzleAdapter, id: string, userId: string
 		lastVerifiedAt,
 		attributes: { ipAddress: "1.2.3.4" },
 	});
-	expect(result).not.toBeInstanceOf(AdapterError);
-	return result;
 }
 
 describe("DrizzleAdapter sqlite", () => {
 	test("inserts a session and finds it joined with its user", async () => {
 		const { adapter } = createAdapter();
-		const user = await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
-		expect(user).not.toBeInstanceOf(AdapterError);
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
 
-		const inserted = await insertSession(adapter, "session-1", "user-1", new Date("2026-01-01T00:00:00.000Z"));
-		expect(inserted).not.toBeInstanceOf(AdapterError);
+		await insertSession(adapter, "session-1", "user-1", new Date("2026-01-01T00:00:00.000Z"));
 
 		const found = await adapter.findSessionWithUserById("session-1");
 		const { session, user: foundUser } = expectResult(found);
@@ -104,7 +99,7 @@ describe("DrizzleAdapter sqlite", () => {
 			db: drizzle({ client: sqlite }),
 			tables: { sessions: orphanSessions, users },
 		});
-		const inserted = await adapter.insertSession({
+		await adapter.insertSession({
 			id: "orphan",
 			userId: "missing-user",
 			secretHash: new Uint8Array(32).fill(1),
@@ -112,7 +107,6 @@ describe("DrizzleAdapter sqlite", () => {
 			lastVerifiedAt: new Date("2026-01-01T00:00:00.000Z"),
 			attributes: {},
 		});
-		expect(inserted).not.toBeInstanceOf(AdapterError);
 		expect(await adapter.findSessionWithUserById("orphan")).toBeNull();
 	});
 
@@ -140,6 +134,25 @@ describe("DrizzleAdapter sqlite", () => {
 
 		await adapter.deleteUserById("user-1");
 		expect(await adapter.findUserById("user-1")).toBeNull();
+	});
+
+	test("throws AdapterError with the driver error as its cause", async () => {
+		const { adapter } = createAdapter();
+		await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } });
+
+		const error = await adapter.insertUser({ id: "user-1", attributes: { email: "a@b.c" } }).catch((err: unknown) => err);
+		expect(error).toBeInstanceOf(AdapterError);
+		expect(error).toHaveProperty("message", 'Adapter operation "insertUser" failed');
+		expect(error).toHaveProperty("code", "UNIQUE_VIOLATION");
+		expect(error).toHaveProperty("cause", expect.any(Error));
+	});
+
+	test("reports a session for an unknown user as a foreign key violation", async () => {
+		const { adapter } = createAdapter();
+
+		const error = await insertSession(adapter, "s1", "missing", new Date("2026-01-01T00:00:00.000Z")).catch((err: unknown) => err);
+		expect(error).toBeInstanceOf(AdapterError);
+		expect(error).toHaveProperty("code", "FOREIGN_KEY_VIOLATION");
 	});
 
 	test("deletes sessions by id and by user", async () => {

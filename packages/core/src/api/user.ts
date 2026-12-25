@@ -1,6 +1,7 @@
 import type { Adapter, Attributes } from "../adapter";
 import type { Nyx } from "../core";
-import { UnexpectedError } from "../errors";
+import type { NyxError } from "../errors";
+import { toNyxError } from "../errors";
 import { stripUserReservedAttributes } from "../utils/attributes";
 import type { User } from "../utils/types";
 
@@ -8,8 +9,7 @@ import type { User } from "../utils/types";
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.
  *
  * Handles creating, fetching, updating and deleting users. Public methods
- * never throw — on failure they return an {@link UnexpectedError} instead.
- * Check with `result instanceof Error`.
+ * throw a {@link NyxError} on failure.
  *
  * @typeParam Select - User attributes as stored in the database.
  * @typeParam Insert - User attributes accepted when creating a user.
@@ -56,16 +56,13 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * 	passwordHash,
 	 * 	createdAt: new Date().toISOString(),
 	 * });
-	 * if (result instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
 	 * ```
 	 *
 	 * @param attributes - User attributes to store.
-	 * @returns The created user (with `mapUserAttributes` applied), or an
-	 * {@link UnexpectedError} on failure.
+	 * @returns The created user (with `mapUserAttributes` applied).
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async create(attributes: Insert): Promise<User<UserAttrs> | UnexpectedError> {
+	async create(attributes: Insert): Promise<User<UserAttrs>> {
 		try {
 			const id = this.createId();
 
@@ -73,16 +70,13 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 				id,
 				attributes: stripUserReservedAttributes(attributes),
 			});
-			if (insertResult instanceof Error) {
-				return new UnexpectedError(insertResult);
-			}
 
 			return {
 				...this.mapUserAttributes(insertResult.attributes),
 				id: insertResult.id,
 			};
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 
@@ -93,24 +87,19 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 *
 	 * ```ts
 	 * const user = await nyx.user.get(userId);
-	 * if (user instanceof Error) {
-	 * 	// handle UnexpectedError
-	 * }
 	 * if (!user) {
 	 * 	// user does not exist
 	 * }
 	 * ```
 	 *
 	 * @param id - The id of the user to fetch.
-	 * @returns The user (with `mapUserAttributes` applied), `null` if no user
-	 * with that id exists, or an {@link UnexpectedError} on failure.
+	 * @returns The user (with `mapUserAttributes` applied), or `null` if no user
+	 * with that id exists.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async get(id: string): Promise<User<UserAttrs> | null | UnexpectedError> {
+	async get(id: string): Promise<User<UserAttrs> | null> {
 		try {
 			const user = await this.adapter.findUserById(id);
-			if (user instanceof Error) {
-				return new UnexpectedError(user);
-			}
 			if (!user) return null;
 
 			return {
@@ -118,7 +107,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 				id: user.id,
 			};
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 
@@ -128,19 +117,15 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * @param id - The id of the user to update.
 	 * @param attributes - The attributes to update. The reserved `id` column
 	 * is ignored.
-	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async updateAttributes(id: string, attributes: Partial<Select>): Promise<undefined | UnexpectedError> {
+	async updateAttributes(id: string, attributes: Partial<Select>): Promise<void> {
 		try {
-			const result = await this.adapter.updateUserbyId(id, {
+			await this.adapter.updateUserbyId(id, {
 				attributes: stripUserReservedAttributes(attributes),
 			});
-			if (result instanceof Error) {
-				return new UnexpectedError(result);
-			}
-			return undefined;
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 
@@ -152,22 +137,15 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * fails, the user remains with no active sessions.
 	 *
 	 * @param id - The id of the user to delete.
-	 * @returns `undefined` on success, or an {@link UnexpectedError} on failure.
+	 * @throws {NyxError} If the operation fails.
 	 */
-	async delete(id: string): Promise<undefined | UnexpectedError> {
+	async delete(id: string): Promise<void> {
 		try {
-			const sessionsResult = await this.adapter.deleteSessionsByUserId(id);
-			if (sessionsResult instanceof Error) {
-				return new UnexpectedError(sessionsResult);
-			}
+			await this.adapter.deleteSessionsByUserId(id);
 
-			const result = await this.adapter.deleteUserById(id);
-			if (result instanceof Error) {
-				return new UnexpectedError(result);
-			}
-			return undefined;
+			await this.adapter.deleteUserById(id);
 		} catch (cause) {
-			return new UnexpectedError(cause);
+			throw toNyxError(cause);
 		}
 	}
 }

@@ -22,11 +22,6 @@ export const auth = defineMiddleware<Env>(async (c, next) => {
 	}
 
 	const result = await nyx.session.validateToken(token);
-	if (result instanceof Error) {
-		console.error("Failed to validate session:", result);
-		return c.json({ code: "INTERNAL_ERROR", message: "Something went wrong" }, 500);
-	}
-
 	if (result) {
 		c.set("user", result.user);
 		c.set("session", result.session);

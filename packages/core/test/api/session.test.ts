@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { DatabaseSession } from "../../src";
-import { Nyx, TimeSpan, UnexpectedError } from "../../src";
+import { Nyx, TimeSpan } from "../../src";
 import { hashSecret } from "../../src/utils/crypto";
 import type { TestNyx } from "../utils/mock-adapter";
 import { expectResult, MockAdapter } from "../utils/mock-adapter";
@@ -75,13 +75,12 @@ describe("nyx.session.create", () => {
 		expect("secretHash" in value).toBe(false);
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		adapter.fail("insertSession");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.session.create("user-1", {});
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.session.create("user-1", {})).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
 	});
 });
 
@@ -175,6 +174,31 @@ describe("nyx.session.validateToken", () => {
 		expect(adapter.calls).not.toContain("updateSessionbyId");
 	});
 
+	test("keeps the session valid when refreshing lastVerifiedAt fails", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const { token } = await nyx.session.create("user-1", {});
+		advance(ACTIVITY_CHECK_INTERVAL.milliseconds());
+		adapter.fail("updateSessionbyId");
+
+		const { session } = expectResult(await nyx.session.validateToken(token));
+		expect(session.lastVerifiedAt).toEqual(BASE_TIME);
+	});
+
+	test("returns null for an expired session when deleting it fails", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const { token } = await nyx.session.create("user-1", {});
+		advance(INACTIVITY_TIMEOUT.milliseconds());
+		adapter.fail("deleteSessionById");
+
+		expect(await nyx.session.validateToken(token)).toBeNull();
+	});
+
 	test("mapped attributes cannot override base fields", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
@@ -203,14 +227,16 @@ describe("nyx.session.validateToken", () => {
 		expect(session.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
 		adapter.fail("findSessionWithUserById");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.session.validateToken(`${"a".repeat(32)}.${"a".repeat(32)}`);
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.session.validateToken(`${"a".repeat(32)}.${"a".repeat(32)}`)).rejects.toMatchObject({
+			name: "NyxError",
+			code: "DATABASE_ERROR",
+		});
 	});
 });
 
@@ -264,13 +290,15 @@ describe("nyx.session.updateAttributes", () => {
 		expect(stored?.id).toBe(value.id);
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		adapter.fail("updateSessionbyId");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.session.updateAttributes("session-1", { ipAddress: "1.1.1.1" });
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.session.updateAttributes("session-1", { ipAddress: "1.1.1.1" })).rejects.toMatchObject({
+			name: "NyxError",
+			code: "DATABASE_ERROR",
+		});
 	});
 });
 
@@ -293,12 +321,11 @@ describe("nyx.session.invalidateExpiredSessions", () => {
 		expect(adapter.sessions.has("active")).toBe(true);
 	});
 
-	test("returns UnexpectedError when the adapter fails", async () => {
+	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		adapter.fail("deleteExpiredSessions");
 		const nyx = createNyx(adapter);
 
-		const result = await nyx.session.invalidateExpiredSessions();
-		expect(result).toBeInstanceOf(UnexpectedError);
+		await expect(nyx.session.invalidateExpiredSessions()).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
 	});
 });

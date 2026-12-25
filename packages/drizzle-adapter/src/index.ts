@@ -36,7 +36,7 @@
  * });
  * ```
  */
-import type { Adapter, AdapterError, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
 import { getTableName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
@@ -196,48 +196,43 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 		return new DrizzleAdapter({ dialect: "mysql", ...config });
 	}
 
-	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
 		return this.driver.insertSession(session);
 	}
 
-	updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void> {
 		return this.driver.updateSessionbyId(sessionId, session);
 	}
 
-	deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
+	deleteSessionById(sessionId: string): Promise<boolean> {
 		return this.driver.deleteSessionById(sessionId);
 	}
 
-	deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
+	deleteSessionsByUserId(userId: string): Promise<boolean> {
 		return this.driver.deleteSessionsByUserId(userId);
 	}
 
-	deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
+	deleteExpiredSessions(olderThan: Date): Promise<number> {
 		return this.driver.deleteExpiredSessions(olderThan);
 	}
 
-	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
 		return this.driver.insertUser(user);
 	}
 
-	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
 		return this.driver.findUserById(userId);
 	}
 
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void> {
 		return this.driver.updateUserbyId(userId, user);
 	}
 
-	deleteUserById(userId: string): Promise<undefined | AdapterError> {
+	deleteUserById(userId: string): Promise<void> {
 		return this.driver.deleteUserById(userId);
 	}
 
-	findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null> {
 		return this.driver.findSessionWithUserById(sessionId);
 	}
 }

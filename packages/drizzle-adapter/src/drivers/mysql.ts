@@ -1,8 +1,8 @@
 import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
-import { AdapterError } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
+import { toAdapterError } from "./errors";
 import type { SessionRow, UserRow } from "./rows";
 import { isSessionRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
@@ -190,7 +190,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
+	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
 		// MySQL has no RETURNING, so the inserted row is read back. The
 		// read-back is done inside the same transaction so a concurrent
 		// delete or replica lag cannot make it miss the inserted row.
@@ -211,13 +211,12 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				return inserted;
 			})
 			.then((row) => mapRowToSession<A["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "insertSession", cause);
+			});
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
+	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void> {
 		const values: Record<string, unknown> = {
 			...stripSessionReservedAttributes(session.attributes),
 		};
@@ -225,41 +224,49 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 		if (session.createdAt !== undefined) values.createdAt = session.createdAt;
 		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
 
-		if (Object.keys(values).length === 0) return undefined;
+		if (Object.keys(values).length === 0) return;
 
 		return this.db
 			.update(this.sessionTable)
 			.set(values)
 			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("mysql", "updateSessionbyId", cause);
+			});
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
+	async deleteSessionById(sessionId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.id, sessionId))
 			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "deleteSessionById", cause);
+			});
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(eq(this.sessionTable.userId, userId))
 			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "deleteSessionsByUserId", cause);
+			});
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
+	async deleteExpiredSessions(olderThan: Date): Promise<number> {
 		return this.db
 			.delete(this.sessionTable)
 			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
 			.then((result) => affectedRows(result))
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "deleteExpiredSessions", cause);
+			});
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
+	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
 		return this.db
 			.transaction(async (tx) => {
 				await tx.insert(this.userTable).values({
@@ -273,10 +280,12 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				return inserted;
 			})
 			.then((row) => mapRowToUser<UA["select"]>(row))
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "insertUser", cause);
+			});
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
+	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
 		return this.db
 			.select()
 			.from(this.userTable)
@@ -286,32 +295,36 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				if (!row) return null;
 				return mapRowToUser<UA["select"]>(row);
 			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "findUserById", cause);
+			});
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
+	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void> {
 		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return undefined;
+		if (Object.keys(values).length === 0) return;
 
 		return this.db
 			.update(this.userTable)
 			.set(values)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("mysql", "updateUserbyId", cause);
+			});
 	}
 
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
+	async deleteUserById(userId: string): Promise<void> {
 		return this.db
 			.delete(this.userTable)
 			.where(eq(this.userTable.id, userId))
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("mysql", "deleteUserById", cause);
+			});
 	}
 
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
+	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null> {
 		return this.db
 			.select()
 			.from(this.sessionTable)
@@ -342,7 +355,9 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 
 				return { session: dbSession, user: dbUser };
 			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("mysql", "findSessionWithUserById", cause);
+			});
 	}
 }
 
