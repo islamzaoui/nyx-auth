@@ -15,11 +15,15 @@ This repo uses [Tegami](https://tegami.fuma-nama.dev/llms.txt) for versioning. Y
 
 Run `bun tegami` to create one (or write manually). Files go under `.tegami/` as `YYYY-MM-DD-{hash}.md`. See the [changelog format docs](https://tegami.fuma-nama.dev/changelog.md) for full details.
 
+### When to write it
+
+**Leave the changelog for the last commit of the pull request.** The entry sums up the whole PR, so it can only be written once all the changes are done. Don't create or update files under `.tegami/` alongside individual changes or commits: wait until the user says the PR is ready or asks for the changelog, then write it from the full diff against `main` and commit it on its own.
+
 ### Entry style
 
 Changelogs render as one bullet per change, grouped under `### Major Changes`, `### Minor Changes` and `### Patch Changes`, each linked to its PR. The renderer lives in `scripts/changelog.ts` and is used for each package's `CHANGELOG.md`, the GitHub release notes and the release PR.
 
-**One pull request, one line.** Sum up the whole PR in a single heading with nothing under it:
+**One pull request, one line.** Sum up the whole PR in a single heading:
 
 ```text
 ---
@@ -51,11 +55,24 @@ Write the heading as `type: description`: a lowercase prefix, then a short imper
 
 The packages are still `0.x`, so breaking changes are minor bumps: write them as `## breaking: ...`, not `#`. Breaking entries are listed first within their group.
 
+**Optional description.** Most entries need only the heading. When users need more than that, such as how to migrate from a breaking change, add a short description under it. It is rendered indented beneath the bullet, and can contain paragraphs, lists and code blocks, but no headings, since each heading becomes its own entry:
+
+```text
+---
+packages:
+  "npm:@nyx-auth/core": minor
+---
+
+## breaking: rename `nyx.session.invalidateAll` to `nyx.session.invalidateByUser`
+
+Replace every `invalidateAll(userId)` call with `invalidateByUser(userId)`. The arguments and return value are unchanged.
+```
+
 Don't add PR or commit links yourself. The renderer appends them from the commit that added the file.
 
 ### PRs that change several packages
 
-Never list multiple packages in one file: it duplicates the same text into both changelogs. Write **one file per changed package** instead, each with a single line describing that package's own side of the change:
+Never list multiple packages in one file: it duplicates the same text into both changelogs. Write **one file per changed package** instead, each with a single heading describing that package's own side of the change:
 
 ```text
 ---
@@ -72,5 +89,5 @@ Use the Package ID form (`"npm:@nyx-auth/core"`), not plain names or `group:` re
 
 - Frontmatter `packages` lists exactly **one** package
 - At most one changelog file per package in a PR
-- Exactly one heading in the body: a single-line `type: description`, with nothing under it
+- Exactly one heading in the body: a single-line `type: description`, optionally followed by a short description
 - Never edit `.tegami/publish-lock.yaml`, package `CHANGELOG.md` files or package versions directly
