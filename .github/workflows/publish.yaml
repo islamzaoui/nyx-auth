@@ -2,7 +2,7 @@ name: Publish
 
 on:
   workflow_run:
-    workflows: [Lint]
+    workflows: [CI]
     branches: [main]
     types: [completed]
 

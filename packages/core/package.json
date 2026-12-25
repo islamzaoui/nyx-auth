@@ -34,6 +34,7 @@
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
+		"test": "bun test",
 		"typecheck": "bun check"
 	},
 	"devDependencies": {

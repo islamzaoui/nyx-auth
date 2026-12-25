@@ -5,6 +5,7 @@
 - **Monorepo Tool**: Turborepo
 - **Versioning**: Tegami
 - **Type Checking**: `bun check` (`bun typecheck` runs it in every package)
+- **Testing**: `bun run test` runs every package. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306`) is set
 - **Linting & Formatting**: Biome (`bun lint` checks, `bun lint:fix` fixes and formats)
 
 ---
