@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { constantTimeEqual, generateSessionId, hashSecret } from "../../src/utils/crypto";
 
 const ALPHABET = new Set("abcdefghijkmnpqrstuvwxyz23456789".split(""));
@@ -64,7 +65,7 @@ describe("hashSecret", () => {
 describe("constantTimeEqual", () => {
 	test("returns true for identical bytes", () => {
 		const value = new Uint8Array([1, 2, 3, 4]);
-		expect(constantTimeEqual(value, value.slice())).toBe(true);
+		expect(constantTimeEqual(value, new Uint8Array(value))).toBe(true);
 	});
 
 	test("returns false when a single byte differs", () => {

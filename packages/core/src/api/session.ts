@@ -36,7 +36,7 @@ export class SessionAPI<
 	UserSelect extends object = object,
 	UserAttrs extends object = UserSelect,
 > {
-	private readonly adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect, object>>;
+	private readonly adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect>>;
 	private readonly inactivityTimeout: TimeSpan;
 	private readonly activityCheckInterval: TimeSpan;
 	private readonly now: () => Date;
@@ -44,7 +44,7 @@ export class SessionAPI<
 	private readonly mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs;
 
 	constructor(
-		adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect, object>>,
+		adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect>>,
 		inactivityTimeout: TimeSpan,
 		activityCheckInterval: TimeSpan,
 		now: () => Date,

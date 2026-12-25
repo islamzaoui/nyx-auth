@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { type DatabaseSession, Nyx, TimeSpan, UnexpectedError } from "../../src";
+import type { DatabaseSession } from "../../src";
+import { Nyx, TimeSpan, UnexpectedError } from "../../src";
 import { hashSecret } from "../../src/utils/crypto";
-import { expectResult, MockAdapter, type TestNyx } from "../utils/mock-adapter";
+import type { TestNyx } from "../utils/mock-adapter";
+import { expectResult, MockAdapter } from "../utils/mock-adapter";
 
 const BASE_TIME = new Date("2026-01-01T00:00:00.000Z");
 const INACTIVITY_TIMEOUT = new TimeSpan(10, "m");
@@ -57,7 +59,7 @@ describe("nyx.session.create", () => {
 		const { token, value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
 		expect(token).toMatch(SESSION_TOKEN_PATTERN);
 
-		const [id, secret] = token.split(".") as [string, string];
+		const [id = "", secret = ""] = token.split(".");
 		const stored = adapter.sessions.get(id);
 		expect(stored).toBeDefined();
 		expect(stored?.userId).toBe("user-1");
@@ -125,7 +127,7 @@ describe("nyx.session.validateToken", () => {
 		const nyx = createNyx(adapter);
 
 		const { token } = expectResult(await nyx.session.create("user-1", {}));
-		const [id] = token.split(".") as [string];
+		const [id = ""] = token.split(".");
 		const wrongToken = `${id}.${"b".repeat(32)}`;
 		expect(await nyx.session.validateToken(wrongToken)).toBeNull();
 		expect(adapter.sessions.has(id)).toBe(true);

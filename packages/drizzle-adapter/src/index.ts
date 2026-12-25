@@ -41,9 +41,12 @@ import { getTableName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
-import { createMySQLAdapter, type MySQLSessionTable, type MySQLUserTable } from "./drivers/mysql";
-import { createPostgresAdapter, type PgSessionTable, type PgUserTable } from "./drivers/postgresql";
-import { createSQLiteAdapter, type SQLiteSessionTable, type SQLiteUserTable } from "./drivers/sqlite";
+import type { MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
+import { createMySQLAdapter } from "./drivers/mysql";
+import type { PgSessionTable, PgUserTable } from "./drivers/postgresql";
+import { createPostgresAdapter } from "./drivers/postgresql";
+import type { SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
+import { createSQLiteAdapter } from "./drivers/sqlite";
 
 export type { MySQLSessionTable, MySQLUserTable, PgSessionTable, PgUserTable, SQLiteSessionTable, SQLiteUserTable };
 
@@ -107,23 +110,11 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 			throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`);
 		}
 		if (config.dialect === "sqlite") {
-			this.driver = createSQLiteAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as SQLiteSessionTable,
-				config.tables.users as unknown as SQLiteUserTable
-			);
+			this.driver = createSQLiteAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
 		} else if (config.dialect === "postgres") {
-			this.driver = createPostgresAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as PgSessionTable,
-				config.tables.users as unknown as PgUserTable
-			);
+			this.driver = createPostgresAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
 		} else {
-			this.driver = createMySQLAdapter<A, UA>(
-				config.db,
-				config.tables.sessions as unknown as MySQLSessionTable,
-				config.tables.users as unknown as MySQLUserTable
-			);
+			this.driver = createMySQLAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
 		}
 	}
 
@@ -150,10 +141,7 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 		db: SQLiteAsyncDatabase<any, any, any>;
 		tables: { sessions: T; users: U };
 	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "sqlite", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
+		return new DrizzleAdapter({ dialect: "sqlite", ...config });
 	}
 
 	/**
@@ -179,10 +167,7 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 		db: PgAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
 	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "postgres", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
+		return new DrizzleAdapter({ dialect: "postgres", ...config });
 	}
 
 	/**
@@ -208,10 +193,7 @@ export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attrib
 		db: MySqlAsyncDatabase<any, any>;
 		tables: { sessions: T; users: U };
 	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "mysql", ...config } as DrizzleAdapterConfig) as DrizzleAdapter<
-			InferTableAttributes<T>,
-			InferUserTableAttributes<U>
-		>;
+		return new DrizzleAdapter({ dialect: "mysql", ...config });
 	}
 
 	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {

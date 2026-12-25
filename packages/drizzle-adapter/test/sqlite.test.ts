@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+
 import { AdapterError, Nyx } from "@nyx-auth/core";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
 import { DrizzleAdapter } from "../src";
 
 function expectResult<T>(result: T): Exclude<NonNullable<T>, Error> {
@@ -98,7 +100,10 @@ describe("DrizzleAdapter sqlite", () => {
 			lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
 		});
 
-		const adapter = DrizzleAdapter.sqlite({ db: drizzle({ client: sqlite }), tables: { sessions: orphanSessions, users } });
+		const adapter = DrizzleAdapter.sqlite({
+			db: drizzle({ client: sqlite }),
+			tables: { sessions: orphanSessions, users },
+		});
 		const inserted = await adapter.insertSession({
 			id: "orphan",
 			userId: "missing-user",
@@ -118,8 +123,8 @@ describe("DrizzleAdapter sqlite", () => {
 		await insertSession(adapter, "s2", "user-1", new Date("2026-01-01T00:00:00.000Z"));
 
 		await adapter.deleteUserById("user-1");
-		const remaining = sqlite.query("SELECT COUNT(*) AS count FROM sessions").get() as { count: number };
-		expect(remaining.count).toBe(0);
+		const remaining = sqlite.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM sessions").get();
+		expect(remaining?.count).toBe(0);
 		expect(await adapter.findSessionWithUserById("s1")).toBeNull();
 	});
 
@@ -206,11 +211,11 @@ describe("DrizzleAdapter sqlite", () => {
 			lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
 		});
 
-		const adapter = new DrizzleAdapter({
-			dialect: "sqlite",
+		const adapter = DrizzleAdapter.sqlite({
 			db: drizzle({ client: sqlite }),
-			tables: { sessions: badSessions as never, users: users as never },
-		} as never);
+			// @ts-expect-error -- a text secretHash column is the misconfiguration under test
+			tables: { sessions: badSessions, users },
+		});
 
 		const result = await adapter.findSessionWithUserById("session-1");
 		expect(result).toBeNull();

@@ -1,6 +1,8 @@
-import { type Context, Hono } from "hono";
+import type { Context } from "hono";
+import { Hono } from "hono";
 import { getConnInfo } from "hono/bun";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+
 import { nyx } from "./nyx";
 import { findUserByEmail } from "./user";
 
@@ -14,20 +16,19 @@ const DUMMY_PASSWORD_HASH = await Bun.password.hash(crypto.randomUUID());
 // getConnInfo relies on a live Bun server via `c.env.server`, which is absent
 // when requests go through `app.request` (e.g. hono's `testClient`).
 function requestIpAddress(c: Context): string {
-	const env = c.env;
-	if (!env || !("server" in env)) {
+	const env: unknown = c.env;
+	if (typeof env !== "object" || env === null || !("server" in env)) {
 		return "unknown";
 	}
 	return getConnInfo(c).remote.address ?? "unknown";
 }
 
 const app = new Hono()
-	.get("/", (c) => {
-		return c.text("Hello Hono!");
-	})
+	.get("/", (c) => c.text("Hello Hono!"))
 	.post("/register", async (c) => {
 		const body = await c.req.json<{ name?: string; email?: string; password?: string }>();
-		const name = body.name?.trim() || undefined;
+		const trimmedName = body.name?.trim();
+		const name = trimmedName === "" ? undefined : trimmedName;
 		const email = body.email?.trim().toLowerCase();
 		const password = body.password;
 

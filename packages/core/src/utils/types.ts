@@ -9,7 +9,7 @@ import type { NyxOptions } from "../core";
  *
  * @typeParam Attributes - The mapped session attributes.
  */
-export type Session<Attributes extends object = Record<never, never>> = {
+export type Session<Attributes extends object = object> = {
 	id: string;
 	userId: string;
 	createdAt: Date;
@@ -25,6 +25,6 @@ export type Session<Attributes extends object = Record<never, never>> = {
  *
  * @typeParam Attributes - The mapped user attributes.
  */
-export type User<Attributes extends object = Record<never, never>> = {
+export type User<Attributes extends object = object> = {
 	id: string;
 } & Attributes;

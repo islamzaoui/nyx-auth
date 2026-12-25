@@ -1,5 +1,6 @@
 import { Nyx } from "@nyx-auth/core";
 import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
 

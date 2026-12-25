@@ -1,7 +1,11 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
+import { AdapterError } from "@nyx-auth/core";
+import type { Table } from "drizzle-orm";
 import { eq, getTableName, lte } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
-import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import type { SessionRow, UserRow } from "./rows";
+import { isSessionRow, mapRowToSession, mapRowToUser } from "./rows";
+import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
 type AttributeColumn<T> = MySqlColumn<
 	{
@@ -145,7 +149,7 @@ type UserBaseColumns = {
  *
  * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type MySQLSessionTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLSessionTable<A extends Record<string, any> = object> = MySqlTableWithColumns<{
 	dialect: "mysql";
 	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
 	schema: any;
@@ -160,7 +164,7 @@ export type MySQLSessionTable<A extends Record<string, any> = Record<never, neve
  *
  * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type MySQLUserTable<A extends Record<string, any> = Record<never, never>> = MySqlTableWithColumns<{
+export type MySQLUserTable<A extends Record<string, any> = object> = MySqlTableWithColumns<{
 	dialect: "mysql";
 	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
 	schema: any;
@@ -315,11 +319,11 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 			.where(eq(this.sessionTable.id, sessionId))
 			.limit(1)
 			.then((rows) => {
-				const [row] = rows as Record<string, Record<string, unknown>>[];
+				const [row] = rows as Record<string, SessionRow | UserRow>[];
 				if (!row) return null;
 
-				const sessionTableName = getTableName(this.sessionTable);
-				const userTableName = getTableName(this.userTable);
+				const sessionTableName = getTableName<Table>(this.sessionTable);
+				const userTableName = getTableName<Table>(this.userTable);
 
 				const sessionRow = row[sessionTableName];
 				const userRow = row[userTableName];
@@ -329,7 +333,7 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 				// never match a real secret, so treat the session as invalid. This
 				// keeps "existing session with bad hash" indistinguishable from
 				// "session not found", which an error path would otherwise expose.
-				if (!isSecretHash(sessionRow.secretHash)) {
+				if (!isSessionRow(sessionRow)) {
 					return null;
 				}
 
@@ -342,35 +346,15 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 	}
 }
 
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
-	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
-	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
-		attributes: attributes as A,
-	};
-}
-
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
-	const { id, ...attributes } = row;
-	return {
-		id,
-		attributes: attributes as A,
-	};
-}
-
 // MySQL drivers report affected rows differently: the mysql2 driver returns a
 // `[ResultSetHeader, FieldPacket[]]` tuple (affectedRows on the header), while
 // other drivers (e.g. PlanetScale) return a plain object with `affectedRows`
 // or `rowsAffected`. Normalize both shapes so delete results are correct
 // regardless of the driver.
 export function affectedRows(result: unknown): number {
-	if (Array.isArray(result)) {
-		return (result[0] as { affectedRows?: number })?.affectedRows ?? 0;
-	}
-	const objectResult = result as { affectedRows?: number; rowsAffected?: number } | undefined;
-	return objectResult?.affectedRows ?? objectResult?.rowsAffected ?? 0;
+	const header: unknown = Array.isArray(result) ? result[0] : result;
+	if (typeof header !== "object" || header === null) return 0;
+	if ("affectedRows" in header && typeof header.affectedRows === "number") return header.affectedRows;
+	if ("rowsAffected" in header && typeof header.rowsAffected === "number") return header.rowsAffected;
+	return 0;
 }

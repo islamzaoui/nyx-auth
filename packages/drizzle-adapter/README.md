@@ -18,63 +18,63 @@ bun add @nyx-auth/drizzle-adapter @nyx-auth/core "drizzle-orm@1.0.0-rc.4"
 ### SQLite
 
 ```ts
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 import { Nyx } from "@nyx-auth/core";
+import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
 const nyx = new Nyx({
-    adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
-    session: {
-        mapSessionAttributes: (attributes) => ({
-            ipAddress: attributes.ipAddress,
-        }),
-    },
-    user: {
-        mapUserAttributes: (attributes) => ({
-            email: attributes.email,
-        }),
-    },
+	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	session: {
+		mapSessionAttributes: (attributes) => ({
+			ipAddress: attributes.ipAddress,
+		}),
+	},
+	user: {
+		mapUserAttributes: (attributes) => ({
+			email: attributes.email,
+		}),
+	},
 });
 ```
 
 ### PostgreSQL
 
 ```ts
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 import { Nyx } from "@nyx-auth/core";
+import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
 const nyx = new Nyx({
-    adapter: DrizzleAdapter.postgres({ db, tables: { sessions, users } }),
-    session: {
-        mapSessionAttributes: (attributes) => ({
-            ipAddress: attributes.ipAddress,
-        }),
-    },
-    user: {
-        mapUserAttributes: (attributes) => ({
-            email: attributes.email,
-        }),
-    },
+	adapter: DrizzleAdapter.postgres({ db, tables: { sessions, users } }),
+	session: {
+		mapSessionAttributes: (attributes) => ({
+			ipAddress: attributes.ipAddress,
+		}),
+	},
+	user: {
+		mapUserAttributes: (attributes) => ({
+			email: attributes.email,
+		}),
+	},
 });
 ```
 
 ### MySQL
 
 ```ts
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 import { Nyx } from "@nyx-auth/core";
+import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
 const nyx = new Nyx({
-    adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users } }),
-    session: {
-        mapSessionAttributes: (attributes) => ({
-            ipAddress: attributes.ipAddress,
-        }),
-    },
-    user: {
-        mapUserAttributes: (attributes) => ({
-            email: attributes.email,
-        }),
-    },
+	adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users } }),
+	session: {
+		mapSessionAttributes: (attributes) => ({
+			ipAddress: attributes.ipAddress,
+		}),
+	},
+	user: {
+		mapUserAttributes: (attributes) => ({
+			email: attributes.email,
+		}),
+	},
 });
 ```
 
@@ -86,9 +86,9 @@ The static factory methods are the recommended approach, but you can also use th
 import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
 const adapter = new DrizzleAdapter({
-    dialect: "sqlite", // "sqlite" | "postgres" | "mysql"
-    db,
-    tables: { sessions, users },
+	dialect: "sqlite", // "sqlite" | "postgres" | "mysql"
+	db,
+	tables: { sessions, users },
 });
 ```
 
@@ -116,14 +116,14 @@ Your session and user tables **must** include the following base columns. Additi
 import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const sessions = sqliteTable("sessions", {
-    id: text("id").primaryKey(),
-    userId: text("user_id")
-        .notNull()
-        .references(() => users.id, { onDelete: "cascade" }),
-    secretHash: blob("secret_hash", { mode: "buffer" }).notNull(),
-    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-    lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
-    // ... custom attributes
+	id: text("id").primaryKey(),
+	userId: text("user_id")
+		.notNull()
+		.references(() => users.id, { onDelete: "cascade" }),
+	secretHash: blob("secret_hash", { mode: "buffer" }).notNull(),
+	createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+	lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
+	// ... custom attributes
 });
 ```
 
@@ -137,10 +137,10 @@ not cleaned up automatically — they'd accumulate as orphaned rows.
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
-    id: text("id")
-        .primaryKey()
-        .$default(() => crypto.randomUUID()),
-    // ... custom attributes (email, passwordHash, etc.)
+	id: text("id")
+		.primaryKey()
+		.$default(() => crypto.randomUUID()),
+	// ... custom attributes (email, passwordHash, etc.)
 });
 ```
 
@@ -168,14 +168,11 @@ Index the session table's `userId` column — it is used to delete all of a user
 import { index, sqliteTable } from "drizzle-orm/sqlite-core";
 
 sqliteTable(
-    "sessions",
-    {
-        // ...columns
-    },
-    (t) => [
-        index("sessions_user_id_idx").on(t.userId),
-        index("sessions_last_verified_at_idx").on(t.lastVerifiedAt),
-    ],
+	"sessions",
+	{
+		// ...columns
+	},
+	(t) => [index("sessions_user_id_idx").on(t.userId), index("sessions_last_verified_at_idx").on(t.lastVerifiedAt)]
 );
 ```
 
@@ -191,9 +188,12 @@ The package exports table type helpers for each dialect:
 
 ```ts
 import type {
-    SQLiteSessionTable, SQLiteUserTable,
-    PgSessionTable,    PgUserTable,
-    MySQLSessionTable, MySQLUserTable,
+	MySQLSessionTable,
+	MySQLUserTable,
+	PgSessionTable,
+	PgUserTable,
+	SQLiteSessionTable,
+	SQLiteUserTable,
 } from "@nyx-auth/drizzle-adapter";
 ```
 

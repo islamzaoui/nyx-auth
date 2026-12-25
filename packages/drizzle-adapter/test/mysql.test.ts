@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { affectedRows } from "../src/drivers/mysql";
 
 describe("affectedRows", () => {

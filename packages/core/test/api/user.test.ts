@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+
 import { Nyx, UnexpectedError } from "../../src";
-import { MockAdapter, type TestNyx } from "../utils/mock-adapter";
+import type { TestNyx } from "../utils/mock-adapter";
+import { MockAdapter } from "../utils/mock-adapter";
 
 function createNyx(adapter: MockAdapter, createId: () => string = () => "generated-id"): TestNyx {
 	return new Nyx({
@@ -42,8 +44,7 @@ describe("nyx.user.create", () => {
 
 	test("uses the custom id generator", async () => {
 		const adapter = new MockAdapter();
-		const createId = () => "custom-id";
-		const nyx = createNyx(adapter, createId);
+		const nyx = createNyx(adapter, () => "custom-id");
 
 		const result = await nyx.user.create({ email: "a@b.c" });
 		expect(result).toEqual({ id: "custom-id", email: "a@b.c" });

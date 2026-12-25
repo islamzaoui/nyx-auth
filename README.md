@@ -20,4 +20,5 @@
 - [Lucia](https://lucia-auth.com/sessions/overview)
 
 ## License
+
 [MIT](./LICENSE)

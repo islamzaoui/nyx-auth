@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+
 import { testClient } from "hono/testing";
+
 import app from "../src/index";
 
 const client = testClient(app);
@@ -30,6 +32,20 @@ function sessionCookie(res: { headers: Headers }): string {
 	const setCookie = res.headers.getSetCookie().find((header) => header.startsWith(`${SESSION_COOKIE}=`));
 	const token = setCookie?.split(";")[0]?.split("=")[1];
 	return token ? `${SESSION_COOKIE}=${token}` : "";
+}
+
+async function registeredUser(password = "password123"): Promise<{ email: string }> {
+	const email = uniqueEmail();
+	const res = await client.register.$post({ json: { email, password } });
+	expect(res.status).toBe(200);
+	return { email };
+}
+
+async function registerAndGetCookie(): Promise<{ email: string; cookie: string }> {
+	const email = uniqueEmail();
+	const res = await client.register.$post({ json: { email, password: "password123" } });
+	expect(res.status).toBe(200);
+	return { email, cookie: sessionCookie(res) };
 }
 
 describe("register", () => {
@@ -90,13 +106,6 @@ describe("register", () => {
 });
 
 describe("login", () => {
-	async function registeredUser(password = "password123"): Promise<{ email: string }> {
-		const email = uniqueEmail();
-		const res = await client.register.$post({ json: { email, password } });
-		expect(res.status).toBe(200);
-		return { email };
-	}
-
 	test("returns a session cookie on valid credentials", async () => {
 		const { email } = await registeredUser();
 		const res = await client.login.$post({ json: { email, password: "password123" } });
@@ -118,13 +127,6 @@ describe("login", () => {
 });
 
 describe("me", () => {
-	async function registerAndGetCookie(): Promise<{ email: string; cookie: string }> {
-		const email = uniqueEmail();
-		const res = await client.register.$post({ json: { email, password: "password123" } });
-		expect(res.status).toBe(200);
-		return { email, cookie: sessionCookie(res) };
-	}
-
 	test("returns 401 without a cookie", async () => {
 		const res = await client.me.$get();
 		expect(res.status).toBe(401);

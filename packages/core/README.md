@@ -20,15 +20,15 @@ import { Nyx, UnexpectedError } from "@nyx-auth/core";
 import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter"; // or any other adapter
 
 const nyx = new Nyx({
-    adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
-    session: {
-        mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
-    },
-    user: {
-        mapUserAttributes: (attributes) => ({
-            email: attributes.email,
-        }),
-    },
+	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	session: {
+		mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
+	},
+	user: {
+		mapUserAttributes: (attributes) => ({
+			email: attributes.email,
+		}),
+	},
 });
 
 // Type inference
@@ -41,25 +41,25 @@ type User = typeof nyx.user.$infer;
 ```ts
 const sessionResult = await nyx.session.create(userId, { ipAddress: "..." });
 if (sessionResult instanceof UnexpectedError) {
-    // handle error
+	// handle error
 }
 const { token, value: session } = sessionResult;
 
 const validated = await nyx.session.validateToken(token);
 if (validated instanceof UnexpectedError) {
-    // handle error
+	// handle error
 }
 if (validated) {
-    const { session, user } = validated;
+	const { session, user } = validated;
 }
 
 const deleted = await nyx.session.invalidate(sessionId); // false if no session matched
 if (deleted instanceof UnexpectedError) {
-    // handle error — the session may not have been revoked
+	// handle error — the session may not have been revoked
 }
 const allDeleted = await nyx.session.invalidateAll(userId); // false if the user had no sessions
 if (allDeleted instanceof UnexpectedError) {
-    // handle error — sessions may still be active
+	// handle error — sessions may still be active
 }
 await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
 ```
@@ -69,12 +69,12 @@ await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
 ```ts
 const user = await nyx.user.create({ email, passwordHash });
 if (user instanceof UnexpectedError) {
-    // handle error
+	// handle error
 }
 
 const existingUser = await nyx.user.get(userId);
 if (existingUser instanceof UnexpectedError) {
-    // handle error
+	// handle error
 }
 await nyx.user.updateAttributes(userId, { email: "new@example.com" });
 await nyx.user.delete(userId);
@@ -95,8 +95,8 @@ A helper for specifying time durations in configuration options.
 ```ts
 import { TimeSpan } from "@nyx-auth/core";
 
-const span = new TimeSpan(30, "m");             // 30 minutes
-const span = new TimeSpan(7, "d");              // 7 days
+const span = new TimeSpan(30, "m"); // 30 minutes
+const span = new TimeSpan(7, "d"); // 7 days
 ```
 
 | Unit | TimeSpanUnit |
@@ -110,12 +110,12 @@ const span = new TimeSpan(7, "d");              // 7 days
 
 **Methods:**
 
-| Method                                      | Returns   |
-| ------------------------------------------- | --------- |
-| `milliseconds()`                            | `number`  |
-| `seconds()`                                 | `number`  |
-| `toDate()`                                  | `Date`    |
-| `elapsedSince(from: Date, now: Date)`       | `boolean` |
+| Method                                | Returns   |
+| ------------------------------------- | --------- |
+| `milliseconds()`                      | `number`  |
+| `seconds()`                           | `number`  |
+| `toDate()`                            | `Date`    |
+| `elapsedSince(from: Date, now: Date)` | `boolean` |
 
 ## Error handling
 
@@ -127,7 +127,7 @@ import { UnexpectedError } from "@nyx-auth/core";
 const result = await nyx.session.create(userId, { ipAddress });
 
 if (result instanceof UnexpectedError) {
-    // The underlying cause is available via result.cause
+	// The underlying cause is available via result.cause
 }
 ```
 
@@ -136,52 +136,46 @@ if (result instanceof UnexpectedError) {
 Implement the `Adapter` interface to support any database or storage backend.
 
 ```ts
-import {
-    type Adapter,
-    type Attributes,
-    type DatabaseSession,
-    type DatabaseUser,
-    AdapterError,
-} from "@nyx-auth/core";
+import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
 ```
 
 ### `Adapter`
 
-| Method                                                   | Returns                                               |
-| -------------------------------------------------------- | ----------------------------------------------------- |
-| `insertSession(session)`                                 | `DatabaseSession` or `AdapterError`                   |
-| `updateSessionbyId(sessionId, session)`                  | `undefined` or `AdapterError`                         |
-| `deleteSessionById(sessionId)`                           | `boolean` (deleted?) or `AdapterError`                |
-| `deleteSessionsByUserId(userId)`                         | `boolean` (deleted?) or `AdapterError`                |
-| `insertUser(user)`                                       | `DatabaseUser` or `AdapterError`                      |
-| `findUserById(userId)`                                   | `DatabaseUser` or `null` or `AdapterError`            |
-| `updateUserbyId(userId, user)`                           | `undefined` or `AdapterError`                         |
-| `deleteUserById(userId)`                                 | `undefined` or `AdapterError`                         |
-| `findSessionWithUserById(sessionId)`                     | `{ session, user }` or `null` or `AdapterError`       |
+| Method                                  | Returns                                         |
+| --------------------------------------- | ----------------------------------------------- |
+| `insertSession(session)`                | `DatabaseSession` or `AdapterError`             |
+| `updateSessionbyId(sessionId, session)` | `undefined` or `AdapterError`                   |
+| `deleteSessionById(sessionId)`          | `boolean` (deleted?) or `AdapterError`          |
+| `deleteSessionsByUserId(userId)`        | `boolean` (deleted?) or `AdapterError`          |
+| `insertUser(user)`                      | `DatabaseUser` or `AdapterError`                |
+| `findUserById(userId)`                  | `DatabaseUser` or `null` or `AdapterError`      |
+| `updateUserbyId(userId, user)`          | `undefined` or `AdapterError`                   |
+| `deleteUserById(userId)`                | `undefined` or `AdapterError`                   |
+| `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` or `AdapterError` |
 
 ### Type reference
 
 ```ts
 // Shape of a raw session row from the database
 interface DatabaseSession<A = object> {
-    id: string;
-    userId: string;
-    secretHash: Uint8Array;
-    createdAt: Date;
-    lastVerifiedAt: Date;
-    attributes: A;
+	id: string;
+	userId: string;
+	secretHash: Uint8Array;
+	createdAt: Date;
+	lastVerifiedAt: Date;
+	attributes: A;
 }
 
 // Shape of a raw user row from the database
 interface DatabaseUser<A = object> {
-    id: string;
-    attributes: A;
+	id: string;
+	attributes: A;
 }
 
 // Defines the select and insert attribute shapes separately
 type Attributes<Select, Insert> = {
-    select: Select;
-    insert: Insert;
+	select: Select;
+	insert: Insert;
 };
 ```
 
@@ -218,13 +212,13 @@ deterministically instead of sleeping against the real clock.
 
 ### `nyx.user`
 
-| Method                                        | Returns                                    |
-| --------------------------------------------- | ------------------------------------------ |
-| `create(attributes)`                          | `User` or `UnexpectedError`                |
-| `get(id)`                                     | `User` or `null` or `UnexpectedError`      |
-| `updateAttributes(id, attributes)`            | `undefined` or `UnexpectedError`           |
-| `delete(id)`                                  | `undefined` or `UnexpectedError`           |
-| `$infer`                                      | `User<UserAttrs>`                          |
+| Method                             | Returns                               |
+| ---------------------------------- | ------------------------------------- |
+| `create(attributes)`               | `User` or `UnexpectedError`           |
+| `get(id)`                          | `User` or `null` or `UnexpectedError` |
+| `updateAttributes(id, attributes)` | `undefined` or `UnexpectedError`      |
+| `delete(id)`                       | `undefined` or `UnexpectedError`      |
+| `$infer`                           | `User<UserAttrs>`                     |
 
 ## Security guidance
 

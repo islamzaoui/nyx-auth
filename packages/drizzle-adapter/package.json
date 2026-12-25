@@ -1,12 +1,27 @@
 {
 	"name": "@nyx-auth/drizzle-adapter",
-	"description": "Drizzle ORM adapter for nyx-auth",
 	"version": "0.3.1",
-	"type": "module",
+	"description": "Drizzle ORM adapter for nyx-auth",
+	"keywords": [
+		"auth",
+		"authentication",
+		"drizzle",
+		"drizzle-orm",
+		"nyx",
+		"nyx-auth"
+	],
+	"license": "MIT",
+	"author": "islamzaoui",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/islamzaoui/nyx-auth",
+		"directory": "packages/drizzle-adapter"
+	},
 	"files": [
 		"dist",
 		"CHANGELOG.md"
 	],
+	"type": "module",
 	"module": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"exports": {
@@ -18,30 +33,17 @@
 		},
 		"./package.json": "./package.json"
 	},
-	"author": "islamzaoui",
-	"license": "MIT",
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/islamzaoui/nyx-auth",
-		"directory": "packages/drizzle-adapter"
-	},
-	"keywords": [
-		"nyx",
-		"nyx-auth",
-		"authentication",
-		"auth",
-		"drizzle",
-		"drizzle-orm"
-	],
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --build --noEmit"
+		"typecheck": "bun check"
 	},
 	"devDependencies": {
 		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
-		"bunup": "catalog:"
+		"bunup": "catalog:",
+		"drizzle-orm": "catalog:",
+		"typescript": "catalog:"
 	},
 	"peerDependencies": {
 		"@nyx-auth/core": "workspace:*",
