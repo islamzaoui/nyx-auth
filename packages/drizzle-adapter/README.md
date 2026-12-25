@@ -78,23 +78,11 @@ const nyx = new Nyx({
 });
 ```
 
-### Constructor
-
-The static factory methods are the recommended approach, but you can also use the constructor directly:
-
-```ts
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-
-const adapter = new DrizzleAdapter({
-	dialect: "sqlite", // "sqlite" | "postgres" | "mysql"
-	db,
-	tables: { sessions, users },
-});
-```
+### Table names
 
 The session and user tables must have **distinct names** — the adapter joins them
-in a single query and looks up the result by table name, so same-named tables
-(e.g. in different schemas) are rejected at construction.
+in a single query, where same-named tables (e.g. in different schemas) would be
+ambiguous, so they are rejected at construction.
 
 ### Driver support
 
@@ -180,7 +168,9 @@ Also index the session table's `lastVerifiedAt` column if you use `nyx.session.i
 
 ## Type inference
 
-The adapter automatically infers your custom attribute types from the drizzle table definitions, so no manual type annotations are needed.
+The adapter automatically infers your custom attribute types from the drizzle table definitions, so no manual type annotations are needed. Writes follow the table's insert type: nullable columns and columns with a default are optional, and generated columns can't be written.
+
+Tables whose base columns are missing, nullable or of the wrong type are rejected at compile time.
 
 ## Table types
 

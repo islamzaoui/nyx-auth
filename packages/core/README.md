@@ -16,7 +16,7 @@ bun add @nyx-auth/core
 ### Create instance & Infer types
 
 ```ts
-import { Nyx } from "@nyx-auth/core";
+import { type InferSession, type InferUser, Nyx } from "@nyx-auth/core";
 import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter"; // or any other adapter
 
 const nyx = new Nyx({
@@ -32,8 +32,23 @@ const nyx = new Nyx({
 });
 
 // Type inference
-type Session = typeof nyx.session.$infer;
-type User = typeof nyx.user.$infer;
+type Session = InferSession<typeof nyx>;
+type User = InferUser<typeof nyx>; // same as Session["user"]
+```
+
+A session is a single object: the fields managed by nyx-auth, your mapped session attributes, and the user it belongs to.
+
+```ts
+type Session = {
+	id: string;
+	createdAt: Date;
+	lastVerifiedAt: Date;
+	ipAddress: string; // from mapSessionAttributes
+	user: {
+		id: string;
+		email: string; // from mapUserAttributes
+	};
+};
 ```
 
 ### Session management
@@ -44,7 +59,8 @@ const { token, value: session } = sessionResult;
 
 const validated = await nyx.session.validateToken(token);
 if (validated) {
-	const { session, user } = validated;
+	validated.id;
+	validated.user.id;
 }
 
 const deleted = await nyx.session.invalidate(sessionId); // false if no session matched
@@ -69,6 +85,10 @@ await nyx.user.delete(userId);
 > — including `passwordHash`, TOTP secrets, or OAuth provider tokens — would
 > be returned to your application and could leak to any client you serialize
 > the user object to. Only map the fields your app needs.
+>
+> The keys set by nyx-auth can't be returned from the mappers: `id` for users,
+> and `id`, `createdAt`, `lastVerifiedAt` and `user` for sessions. Doing so is
+> a type error.
 
 ## TimeSpan
 
@@ -142,6 +162,7 @@ import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type
 | `updateSessionbyId(sessionId, session)` | `void`                        |
 | `deleteSessionById(sessionId)`          | `boolean` (deleted?)          |
 | `deleteSessionsByUserId(userId)`        | `boolean` (deleted?)          |
+| `deleteExpiredSessions(olderThan)`      | `number` (deleted count)      |
 | `insertUser(user)`                      | `DatabaseUser`                |
 | `findUserById(userId)`                  | `DatabaseUser` or `null`      |
 | `updateUserbyId(userId, user)`          | `void`                        |
@@ -167,11 +188,29 @@ interface DatabaseUser<A = object> {
 	attributes: A;
 }
 
-// Defines the select and insert attribute shapes separately
-type Attributes<Select, Insert> = {
+// The changes to write to a session or user row. Omitted fields are left untouched
+interface DatabaseSessionUpdate<A = object> {
+	lastVerifiedAt?: Date;
+	attributes?: Partial<A>;
+}
+interface DatabaseUserUpdate<A = object> {
+	attributes?: Partial<A>;
+}
+
+// The attribute shapes read from and written to the database.
+// Insert only needs to be set when it differs, e.g. for columns with defaults
+type Attributes<Select, Insert = Select> = {
 	select: Select;
 	insert: Insert;
 };
+```
+
+Type your adapter with the attributes it stores, and `Nyx` infers the rest from it:
+
+```ts
+class MyAdapter implements Adapter<Attributes<{ ipAddress: string }>, Attributes<{ email: string }>> {
+	// ...
+}
 ```
 
 Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION` or the default `DATABASE_ERROR`), which `NyxError` passes on to the application.
@@ -196,24 +235,34 @@ deterministically instead of sleeping against the real clock.
 
 ### `nyx.session`
 
-| Method                                    | Returns                       |
-| ----------------------------------------- | ----------------------------- |
-| `create(userId, attributes)`              | `{ token, value }`            |
-| `validateToken(token)`                    | `{ session, user }` or `null` |
-| `invalidate(id)`                          | `boolean` (deleted?)          |
-| `invalidateAll(userId)`                   | `boolean` (deleted?)          |
-| `updateAttributes(sessionId, attributes)` | `void`                        |
-| `$infer`                                  | `Session<SessionAttrs>`       |
+| Method                                    | Returns                        |
+| ----------------------------------------- | ------------------------------ |
+| `create(userId, attributes)`              | `{ token, value: NyxSession }` |
+| `validateToken(token)`                    | `NyxSession` or `null`         |
+| `invalidate(id)`                          | `boolean` (deleted?)           |
+| `invalidateAll(userId)`                   | `boolean` (deleted?)           |
+| `updateAttributes(sessionId, attributes)` | `void`                         |
+
+`create` fetches the user before storing the session, and throws a `NyxError` with
+the code `FOREIGN_KEY_VIOLATION` if it does not exist.
 
 ### `nyx.user`
 
-| Method                             | Returns           |
-| ---------------------------------- | ----------------- |
-| `create(attributes)`               | `User`            |
-| `get(id)`                          | `User` or `null`  |
-| `updateAttributes(id, attributes)` | `void`            |
-| `delete(id)`                       | `void`            |
-| `$infer`                           | `User<UserAttrs>` |
+| Method                             | Returns             |
+| ---------------------------------- | ------------------- |
+| `create(attributes)`               | `NyxUser`           |
+| `get(id)`                          | `NyxUser` or `null` |
+| `updateAttributes(id, attributes)` | `void`              |
+| `delete(id)`                       | `void`              |
+
+### Types
+
+| Type                                  | Description                                                         |
+| ------------------------------------- | ------------------------------------------------------------------- |
+| `InferSession<typeof nyx>`            | The `NyxSession` of an instance                                     |
+| `InferUser<typeof nyx>`               | The `NyxUser` of an instance                                        |
+| `NyxSession<SessionAttrs, UserAttrs>` | `{ id, createdAt, lastVerifiedAt, ...SessionAttrs, user: NyxUser }` |
+| `NyxUser<UserAttrs>`                  | `{ id, ...UserAttrs }`                                              |
 
 ## Security guidance
 

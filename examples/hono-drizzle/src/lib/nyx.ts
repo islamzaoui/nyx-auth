@@ -1,3 +1,4 @@
+import type { InferSession } from "@nyx-auth/core";
 import { Nyx } from "@nyx-auth/core";
 import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
@@ -22,6 +23,4 @@ export const nyx = new Nyx({
 	},
 });
 
-export type Session = typeof nyx.session.$infer;
-
-export type User = typeof nyx.user.$infer;
+export type Session = InferSession<typeof nyx>;

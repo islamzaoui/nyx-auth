@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("POST /auth/sign-up", () => {
-	test("creates the user and returns it with a session", async () => {
+	test("creates the user and returns its session", async () => {
 		const email = uniqueEmail();
 		const res = await postSignUp({ email, password: PASSWORD, confirmPassword: PASSWORD });
 
@@ -133,7 +133,7 @@ describe("POST /auth/sign-up", () => {
 });
 
 describe("POST /auth/sign-in", () => {
-	test("returns the user with a new session", async () => {
+	test("returns a new session with its user", async () => {
 		const { email, userId, cookie } = await signUp();
 		const res = await postSignIn({ email, password: PASSWORD });
 
@@ -193,7 +193,7 @@ describe("POST /auth/sign-in", () => {
 describe("GET /auth/session", () => {
 	const UNAUTHORIZED = { code: "UNAUTHORIZED", message: "Authentication required" };
 
-	test("returns the current user and session", async () => {
+	test("returns the current session with its user", async () => {
 		const { email, userId, cookie } = await signUp();
 		const res = await getSession(cookie);
 

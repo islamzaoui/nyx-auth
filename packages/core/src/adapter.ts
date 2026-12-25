@@ -5,9 +5,9 @@ import type { SessionAPI } from "./api/session";
  * (`select`) and how they are provided when inserting (`insert`).
  *
  * @typeParam Select - The attribute shape read from the database.
- * @typeParam Insert - The attribute shape accepted when inserting.
+ * @typeParam Insert - The attribute shape accepted when inserting. Defaults to `Select`.
  */
-export type Attributes<Select extends object = object, Insert extends object = object> = {
+export type Attributes<Select extends object = object, Insert extends object = Select> = {
 	select: Select;
 	insert: Insert;
 };
@@ -42,6 +42,36 @@ export interface DatabaseUser<A extends object = object> {
 	id: string;
 	/** Custom attributes stored alongside the base column. */
 	attributes: A;
+}
+
+/**
+ * The changes to write to a session row. Omitted fields are left untouched.
+ *
+ * @typeParam A - The attribute shape accepted when inserting.
+ */
+export interface DatabaseSessionUpdate<A extends object = object> {
+	lastVerifiedAt?: Date;
+	attributes?: Partial<A>;
+}
+
+/**
+ * The changes to write to a user row. Omitted fields are left untouched.
+ *
+ * @typeParam A - The attribute shape accepted when inserting.
+ */
+export interface DatabaseUserUpdate<A extends object = object> {
+	attributes?: Partial<A>;
+}
+
+/**
+ * A session row joined with the row of the user it belongs to.
+ *
+ * @typeParam A - The shape of the session attributes.
+ * @typeParam UA - The shape of the user attributes.
+ */
+export interface DatabaseSessionWithUser<A extends object = object, UA extends object = object> {
+	session: DatabaseSession<A>;
+	user: DatabaseUser<UA>;
 }
 
 /**
@@ -109,7 +139,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @param session - The fields to update.
 	 * @throws {AdapterError} If the operation fails.
 	 */
-	updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void>;
+	updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<A["insert"]>): Promise<void>;
 
 	/**
 	 * Deletes a session by its id.
@@ -170,7 +200,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @param user - The fields to update.
 	 * @throws {AdapterError} If the operation fails.
 	 */
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void>;
+	updateUserbyId(userId: string, user: DatabaseUserUpdate<UA["insert"]>): Promise<void>;
 
 	/**
 	 * Deletes a user by its id.
@@ -195,5 +225,5 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	 * @returns The session and its user, or `null` if the session does not exist.
 	 * @throws {AdapterError} If the operation fails.
 	 */
-	findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null>;
+	findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<A["select"], UA["select"]> | null>;
 }

@@ -2,8 +2,9 @@ import type { Adapter, Attributes } from "../adapter";
 import type { Nyx } from "../core";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
+import type { MappedUserAttributes, NyxUser } from "../types";
+import { toNyxUser } from "../types";
 import { stripUserReservedAttributes } from "../utils/attributes";
-import type { User } from "../utils/types";
 
 /**
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.
@@ -11,38 +12,18 @@ import type { User } from "../utils/types";
  * Handles creating, fetching, updating and deleting users. Public methods
  * throw a {@link NyxError} on failure.
  *
- * @typeParam Select - User attributes as stored in the database.
- * @typeParam Insert - User attributes accepted when creating a user.
+ * @typeParam UA - User {@link Attributes} of the adapter.
  * @typeParam UserAttrs - User attributes exposed to the application.
  */
-export class UserAPI<Select extends object = object, Insert extends object = object, UserAttrs extends object = Select> {
-	private readonly adapter: Adapter<Attributes, Attributes<Select, Insert>>;
+export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttributes> {
+	private readonly adapter: Adapter<Attributes, UA>;
 	private readonly createId: () => string;
-	private readonly mapUserAttributes: (databaseUserAttributes: Select) => UserAttrs;
+	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
 
-	constructor(
-		adapter: Adapter<Attributes, Attributes<Select, Insert>>,
-		createId: () => string,
-		mapUserAttributes: (databaseUserAttributes: Select) => UserAttrs
-	) {
+	constructor(adapter: Adapter<Attributes, UA>, createId: () => string, mapUserAttributes: (attributes: UA["select"]) => UserAttrs) {
 		this.adapter = adapter;
 		this.createId = createId;
 		this.mapUserAttributes = mapUserAttributes;
-	}
-
-	/**
-	 * The inferred shape of users handled by this instance.
-	 *
-	 * Use `typeof nyx.user.$infer` to derive the user type:
-	 *
-	 * ```ts
-	 * import { nyx } from "./nyx";
-	 *
-	 * export type User = typeof nyx.user.$infer;
-	 * ```
-	 */
-	get $infer(): User<UserAttrs> {
-		return {} as User<UserAttrs>;
 	}
 
 	/**
@@ -62,7 +43,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * @returns The created user (with `mapUserAttributes` applied).
 	 * @throws {NyxError} If the operation fails.
 	 */
-	async create(attributes: Insert): Promise<User<UserAttrs>> {
+	async create(attributes: UA["insert"]): Promise<NyxUser<UserAttrs>> {
 		try {
 			const id = this.createId();
 
@@ -71,10 +52,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 				attributes: stripUserReservedAttributes(attributes),
 			});
 
-			return {
-				...this.mapUserAttributes(insertResult.attributes),
-				id: insertResult.id,
-			};
+			return toNyxUser(insertResult, this.mapUserAttributes);
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -97,15 +75,12 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * with that id exists.
 	 * @throws {NyxError} If the operation fails.
 	 */
-	async get(id: string): Promise<User<UserAttrs> | null> {
+	async get(id: string): Promise<NyxUser<UserAttrs> | null> {
 		try {
 			const user = await this.adapter.findUserById(id);
 			if (!user) return null;
 
-			return {
-				...this.mapUserAttributes(user.attributes),
-				id: user.id,
-			};
+			return toNyxUser(user, this.mapUserAttributes);
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -119,7 +94,7 @@ export class UserAPI<Select extends object = object, Insert extends object = obj
 	 * is ignored.
 	 * @throws {NyxError} If the operation fails.
 	 */
-	async updateAttributes(id: string, attributes: Partial<Select>): Promise<void> {
+	async updateAttributes(id: string, attributes: Partial<UA["insert"]>): Promise<void> {
 		try {
 			await this.adapter.updateUserbyId(id, {
 				attributes: stripUserReservedAttributes(attributes),

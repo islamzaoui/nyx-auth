@@ -1,151 +1,22 @@
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
-import type { Table } from "drizzle-orm";
-import { eq, getTableName, lte } from "drizzle-orm";
+import type {
+	Adapter,
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+} from "@nyx-auth/core";
+import type { ColumnBaseConfig } from "drizzle-orm";
+import { eq, lte } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
 import { toAdapterError } from "./errors";
-import type { SessionRow, UserRow } from "./rows";
-import { isSessionRow, mapRowToSession, mapRowToUser } from "./rows";
+import type { SessionColumns, UserColumns } from "./rows";
+import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
 import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
 
-type AttributeColumn<T> = PgColumn<
-	any,
-	{
-		dataType: any;
-		notNull: boolean;
-		hasDefault: boolean;
-		data: T;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: boolean;
-		isAutoincrement: boolean;
-		hasRuntimeDefault: boolean;
-		generated: any;
-		identity: any;
-	},
-	any
->;
-
-type BaseColumns = {
-	id: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	userId: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	secretHash: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Uint8Array;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	createdAt: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-	lastVerifiedAt: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: Date;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-};
-
-type UserBaseColumns = {
-	id: PgColumn<
-		any,
-		{
-			dataType: any;
-			notNull: true;
-			hasDefault: boolean;
-			data: string;
-			driverParam: any;
-			name: any;
-			tableName: any;
-			enumValues: any;
-			isPrimaryKey: any;
-			isAutoincrement: any;
-			hasRuntimeDefault: any;
-			generated: any;
-			identity: any;
-		},
-		any
-	>;
-};
+/** A `NOT NULL` column holding `Data`. */
+type RequiredColumn<Data> = PgColumn<any, ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
 
 /**
  * A PostgreSQL session table definition.
@@ -153,12 +24,10 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type PgSessionTable<A extends Record<string, any> = object> = PgTableWithColumns<{
+export type PgSessionTable = PgTableWithColumns<{
 	dialect: "pg";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: { [Key in keyof SessionColumns]: RequiredColumn<SessionColumns[Key]> };
 	schema: any;
 	name: any;
 }>;
@@ -168,12 +37,10 @@ export type PgSessionTable<A extends Record<string, any> = object> = PgTableWith
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type PgUserTable<A extends Record<string, any> = object> = PgTableWithColumns<{
+export type PgUserTable = PgTableWithColumns<{
 	dialect: "pg";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	columns: { [Key in keyof UserColumns]: RequiredColumn<UserColumns[Key]> };
 	schema: any;
 	name: any;
 }>;
@@ -218,12 +85,8 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			});
 	}
 
-	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void> {
-		const values: Record<string, unknown> = {
-			...stripSessionReservedAttributes(session.attributes),
-		};
-		if (session.secretHash !== undefined) values.secretHash = session.secretHash;
-		if (session.createdAt !== undefined) values.createdAt = session.createdAt;
+	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<A["insert"]>): Promise<void> {
+		const values = stripSessionReservedAttributes(session.attributes);
 		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
 
 		if (Object.keys(values).length === 0) return;
@@ -303,7 +166,7 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			});
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void> {
+	async updateUserbyId(userId: string, user: DatabaseUserUpdate<UA["insert"]>): Promise<void> {
 		const values = stripUserReservedAttributes(user.attributes);
 		if (Object.keys(values).length === 0) return;
 
@@ -327,37 +190,14 @@ class PostgresCoreAdapter<A extends Attributes, UA extends Attributes> implement
 			});
 	}
 
-	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null> {
+	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<A["select"], UA["select"]> | null> {
 		return this.db
-			.select()
+			.select({ session: this.sessionTable, user: this.userTable })
 			.from(this.sessionTable)
 			.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
 			.where(eq(this.sessionTable.id, sessionId))
 			.limit(1)
-			.then((rows) => {
-				const [row] = rows as Record<string, SessionRow | UserRow>[];
-				if (!row) return null;
-
-				const sessionTableName = getTableName<Table>(this.sessionTable);
-				const userTableName = getTableName<Table>(this.userTable);
-
-				const sessionRow = row[sessionTableName];
-				const userRow = row[userTableName];
-				if (!sessionRow || !userRow) return null;
-
-				// Fail closed: a misconfigured (non-binary) secretHash column can
-				// never match a real secret, so treat the session as invalid. This
-				// keeps "existing session with bad hash" indistinguishable from
-				// "session not found", which an error path would otherwise expose.
-				if (!isSessionRow(sessionRow)) {
-					return null;
-				}
-
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
-
-				return { session: dbSession, user: dbUser };
-			})
+			.then(([row]) => (row ? mapJoinedRow<A["select"], UA["select"]>(row) : null))
 			.catch((cause) => {
 				throw toAdapterError("postgres", "findSessionWithUserById", cause);
 			});

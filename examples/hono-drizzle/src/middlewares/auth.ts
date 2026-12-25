@@ -1,19 +1,17 @@
 import { deleteCookie, getCookie } from "hono/cookie";
 import { defineMiddleware } from "hono/handler";
-import type { Session, User } from "@/lib/nyx";
+import type { Session } from "@/lib/nyx";
 import { nyx } from "@/lib/nyx";
 
 export const SESSION_COOKIE = "session";
 
 interface Env {
 	Variables: {
-		user: User | null;
 		session: Session | null;
 	};
 }
 
 export const auth = defineMiddleware<Env>(async (c, next) => {
-	c.set("user", null);
 	c.set("session", null);
 
 	const token = getCookie(c, SESSION_COOKIE);
@@ -21,10 +19,9 @@ export const auth = defineMiddleware<Env>(async (c, next) => {
 		return next();
 	}
 
-	const result = await nyx.session.validateToken(token);
-	if (result) {
-		c.set("user", result.user);
-		c.set("session", result.session);
+	const session = await nyx.session.validateToken(token);
+	if (session) {
+		c.set("session", session);
 	} else {
 		deleteCookie(c, SESSION_COOKIE, { path: "/" });
 	}

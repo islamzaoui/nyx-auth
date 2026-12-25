@@ -54,7 +54,7 @@ const app = new Hono()
 			const user = await nyx.user.create({ email, passwordHash });
 			const session = await createSession(c, user.id);
 
-			return c.json({ user, session }, 201);
+			return c.json({ session }, 201);
 		} catch (error) {
 			// A concurrent sign-up took the email after the check above
 			if (NyxError.is("UNIQUE_VIOLATION", error)) {
@@ -72,15 +72,9 @@ const app = new Hono()
 			return c.json({ code: "INVALID_CREDENTIALS", message: "Invalid email or password" }, 401);
 		}
 
-		const user = await nyx.user.get(account.id);
-		if (!user) {
-			console.error("User not found:", account.id);
-			return c.json(INTERNAL_ERROR, 500);
-		}
+		const session = await createSession(c, account.id);
 
-		const session = await createSession(c, user.id);
-
-		return c.json({ user, session }, 200);
+		return c.json({ session }, 200);
 	})
 	.post("/auth/sign-out", auth, async (c) => {
 		if (c.var.session) {
@@ -90,7 +84,7 @@ const app = new Hono()
 		deleteCookie(c, SESSION_COOKIE, { path: "/" });
 		return c.body(null, 204);
 	})
-	.get("/auth/session", auth, requireAuth, (c) => c.json({ user: c.var.user, session: c.var.session }, 200));
+	.get("/auth/session", auth, requireAuth, (c) => c.json({ session: c.var.session }, 200));
 
 app.onError((error, c) => {
 	// Thrown by Hono itself, e.g. a 400 for a malformed JSON body

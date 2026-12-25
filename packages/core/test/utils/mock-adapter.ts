@@ -1,13 +1,20 @@
 import { expect } from "bun:test";
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser, Nyx } from "../../src";
+import type {
+	Adapter,
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+	Nyx,
+} from "../../src";
 import { AdapterError } from "../../src";
 
 export type Attrs = Record<string, unknown>;
 export type SessionAttrs = { ipAddress: unknown };
 export type UserAttrs = { email: unknown };
-type MockSessionAttributes = Attributes<Attrs, Attrs>;
-type MockUserAttributes = Attributes<Attrs, Attrs>;
-export type TestNyx = Nyx<Attrs, Attrs, SessionAttrs, Attrs, Attrs, UserAttrs>;
+export type TestNyx = Nyx<MockAdapter, SessionAttrs, UserAttrs>;
 
 /**
  * Asserts that a nyx-auth result is not null, and narrows its type.
@@ -29,7 +36,7 @@ type AdapterOperation =
 	| "deleteUserById"
 	| "findSessionWithUserById";
 
-export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttributes> {
+export class MockAdapter implements Adapter<Attributes<Attrs>, Attributes<Attrs>> {
 	sessions = new Map<string, DatabaseSession<Attrs>>();
 	users = new Map<string, DatabaseUser<Attrs>>();
 	calls: AdapterOperation[] = [];
@@ -62,7 +69,7 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return session;
 	}
 
-	async updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<Attrs>>, "id" | "userId">>): Promise<void> {
+	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<Attrs>): Promise<void> {
 		await this.guard("updateSessionbyId");
 		const existing = this.sessions.get(sessionId);
 		if (existing) {
@@ -115,7 +122,7 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		return this.users.get(userId) ?? null;
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<Attrs>>, "id">>): Promise<void> {
+	async updateUserbyId(userId: string, user: DatabaseUserUpdate<Attrs>): Promise<void> {
 		await this.guard("updateUserbyId");
 		const existing = this.users.get(userId);
 		if (existing) {
@@ -133,7 +140,7 @@ export class MockAdapter implements Adapter<MockSessionAttributes, MockUserAttri
 		this.users.delete(userId);
 	}
 
-	async findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<Attrs>; user: DatabaseUser<Attrs> } | null> {
+	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<Attrs, Attrs> | null> {
 		await this.guard("findSessionWithUserById");
 		const session = this.sessions.get(sessionId);
 		if (!session) return null;

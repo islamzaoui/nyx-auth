@@ -68,35 +68,46 @@ describe("nyx.session.create", () => {
 		expect(value).toEqual({
 			ipAddress: "1.2.3.4",
 			id,
-			userId: "user-1",
 			createdAt: BASE_TIME,
 			lastVerifiedAt: BASE_TIME,
+			user: { id: "user-1", email: "a@b.c" },
 		});
 		expect("secretHash" in value).toBe(false);
 	});
 
 	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
+		await seedUser(adapter);
 		adapter.fail("insertSession");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.session.create("user-1", {})).rejects.toMatchObject({ name: "NyxError", code: "DATABASE_ERROR" });
 	});
+
+	test("rejects an unknown user without storing a session", async () => {
+		const adapter = new MockAdapter();
+		const nyx = createNyx(adapter);
+
+		await expect(nyx.session.create("missing", {})).rejects.toMatchObject({ name: "NyxError", code: "FOREIGN_KEY_VIOLATION" });
+		expect(adapter.sessions.size).toBe(0);
+	});
 });
 
 describe("nyx.session.validateToken", () => {
-	test("returns the session and its user for a valid token", async () => {
+	test("returns the session with its user for a valid token", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
 		const nyx = createNyx(adapter);
 
 		const { token, value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
-		const { session, user } = expectResult(await nyx.session.validateToken(token));
-		expect(session.id).toBe(value.id);
-		expect(session.userId).toBe("user-1");
-		expect(session.ipAddress).toBe("1.2.3.4");
-		expect("secretHash" in session).toBe(false);
-		expect(user).toEqual({ email: "a@b.c", id: "user-1" });
+		// The exact shape, so a leaked `userId` or `secretHash` fails the test
+		expect(await nyx.session.validateToken(token)).toEqual({
+			ipAddress: "1.2.3.4",
+			id: value.id,
+			createdAt: BASE_TIME,
+			lastVerifiedAt: BASE_TIME,
+			user: { id: "user-1", email: "a@b.c" },
+		});
 	});
 
 	test("returns null for a malformed token without hitting the adapter", async () => {
@@ -183,7 +194,7 @@ describe("nyx.session.validateToken", () => {
 		advance(ACTIVITY_CHECK_INTERVAL.milliseconds());
 		adapter.fail("updateSessionbyId");
 
-		const { session } = expectResult(await nyx.session.validateToken(token));
+		const session = expectResult(await nyx.session.validateToken(token));
 		expect(session.lastVerifiedAt).toEqual(BASE_TIME);
 	});
 
@@ -208,23 +219,23 @@ describe("nyx.session.validateToken", () => {
 				now,
 				inactivityTimeout: INACTIVITY_TIMEOUT,
 				activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
-				mapSessionAttributes: (attributes) => ({
-					...attributes,
+				mapSessionAttributes: (): object => ({
 					id: "spoofed",
-					userId: "spoofed",
 					createdAt: new Date(0),
 					lastVerifiedAt: new Date(0),
+					user: { id: "spoofed" },
 				}),
 			},
-			user: { mapUserAttributes: (attributes) => attributes },
+			user: { mapUserAttributes: (): object => ({ id: "spoofed" }) },
 		});
 
 		const { token, value } = expectResult(await nyx.session.create("user-1", { ipAddress: "1.2.3.4" }));
-		const { session } = expectResult(await nyx.session.validateToken(token));
-		expect(session.id).toBe(value.id);
-		expect(session.userId).toBe("user-1");
-		expect(session.createdAt.getTime()).toBe(BASE_TIME.getTime());
-		expect(session.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
+		expect(await nyx.session.validateToken(token)).toEqual({
+			id: value.id,
+			createdAt: BASE_TIME,
+			lastVerifiedAt: BASE_TIME,
+			user: { id: "user-1" },
+		});
 	});
 
 	test("throws a NyxError when the adapter fails", async () => {

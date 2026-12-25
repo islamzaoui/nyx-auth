@@ -61,7 +61,8 @@ export class NyxError extends Error {
 	}
 }
 
-/** Wraps a caught error, keeping the code reported by the adapter. */
+/** Wraps a caught error, keeping the code reported by the adapter. A `NyxError` is returned as is. */
 export function toNyxError(cause: unknown): NyxError {
+	if (cause instanceof NyxError) return cause;
 	return new NyxError({ code: cause instanceof AdapterError ? cause.code : "UNEXPECTED_ERROR", cause });
 }

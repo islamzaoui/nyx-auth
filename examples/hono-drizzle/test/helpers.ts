@@ -99,14 +99,13 @@ export function userSessions(userId: string) {
 /** The exact response body, so a leaked column such as `passwordHash` fails the test. */
 export function authBody(email: string, userId: string) {
 	return {
-		user: { id: userId, email, createdAt: ANY_STRING, updatedAt: ANY_STRING },
 		session: {
 			id: ANY_STRING,
-			userId,
 			ipAddress: IP_ADDRESS,
 			userAgent: USER_AGENT,
 			createdAt: ANY_STRING,
 			lastVerifiedAt: ANY_STRING,
+			user: { id: userId, email, createdAt: ANY_STRING, updatedAt: ANY_STRING },
 		},
 	};
 }

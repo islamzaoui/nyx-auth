@@ -1,28 +1,21 @@
-import type { Adapter, Attributes } from "./adapter";
+import type { Adapter } from "./adapter";
 import { SessionAPI } from "./api/session";
 import { UserAPI } from "./api/user";
 import { TimeSpan } from "./time-span";
+import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttributes, MappedUserAttributes } from "./types";
 
 /**
  * Configuration options for the {@link Nyx} instance.
  *
- * @typeParam SessionSelect - Attributes stored on the session table, as selected from the database.
- * @typeParam SessionInsert - Attributes accepted when creating a session.
- * @typeParam SessionAttrs - Attributes exposed to the application via {@link NyxOptions.session.mapSessionAttributes}. Defaults to `SessionSelect`.
- * @typeParam UserSelect - Attributes stored on the user table, as selected from the database.
- * @typeParam UserInsert - Attributes accepted when creating a user.
- * @typeParam UserAttrs - Attributes exposed to the application via {@link NyxOptions.user.mapUserAttributes}. Defaults to `UserSelect`.
+ * Every type parameter is inferred, so there is no need to pass them.
+ *
+ * @typeParam A - The adapter, which determines the attributes stored on sessions and users.
+ * @typeParam SessionAttrs - Session attributes exposed to the application, returned by `mapSessionAttributes`.
+ * @typeParam UserAttrs - User attributes exposed to the application, returned by `mapUserAttributes`.
  */
-export interface NyxOptions<
-	SessionSelect extends object = object,
-	SessionInsert extends object = object,
-	SessionAttrs extends object = SessionSelect,
-	UserSelect extends object = object,
-	UserInsert extends object = object,
-	UserAttrs extends object = UserSelect,
-> {
+export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> {
 	/** The database adapter used to persist sessions and users. */
-	adapter: Adapter<Attributes<SessionSelect, SessionInsert>, Attributes<UserSelect, UserInsert>>;
+	adapter: A & Adapter<AdapterSessionAttributes<A>, AdapterUserAttributes<A>>;
 	session: {
 		/**
 		 * How long a session stays valid after its last verified activity.
@@ -53,8 +46,10 @@ export interface NyxOptions<
 		 *
 		 * Use this to strip sensitive columns (e.g. IP address, device name)
 		 * from the values returned by {@link SessionAPI#validateToken}.
+		 * The keys set by nyx-auth (`id`, `createdAt`, `lastVerifiedAt` and
+		 * `user`) cannot be returned.
 		 */
-		mapSessionAttributes: (databaseSessionAttributes: SessionSelect) => SessionAttrs;
+		mapSessionAttributes: (attributes: AdapterSessionAttributes<A>["select"]) => SessionAttrs;
 	};
 	user: {
 		/**
@@ -68,9 +63,10 @@ export interface NyxOptions<
 		 * exposed to the application.
 		 *
 		 * Use this to strip sensitive columns (e.g. password hash) from the
-		 * values returned by the user API.
+		 * values returned by the user API and from `session.user`. The `id` key
+		 * is set by nyx-auth and cannot be returned.
 		 */
-		mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs;
+		mapUserAttributes: (attributes: AdapterUserAttributes<A>["select"]) => UserAttrs;
 	};
 }
 
@@ -99,27 +95,16 @@ export interface NyxOptions<
  * });
  * ```
  */
-export class Nyx<
-	SessionSelect extends object = object,
-	SessionInsert extends object = object,
-	SessionAttrs extends object = SessionSelect,
-	UserSelect extends object = object,
-	UserInsert extends object = object,
-	UserAttrs extends object = UserSelect,
-> {
+export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> {
 	/**
 	 * The session API. Create, validate, invalidate and update sessions.
-	 *
-	 * Access the inferred session type via `typeof nyx.session.$infer`.
 	 */
-	readonly session: SessionAPI<SessionSelect, SessionInsert, SessionAttrs, UserSelect, UserAttrs>;
+	readonly session: SessionAPI<AdapterSessionAttributes<A>, AdapterUserAttributes<A>, SessionAttrs, UserAttrs>;
 
 	/**
 	 * The user API. Create, fetch, update and delete users.
-	 *
-	 * Access the inferred user type via `typeof nyx.user.$infer`.
 	 */
-	readonly user: UserAPI<UserSelect, UserInsert, UserAttrs>;
+	readonly user: UserAPI<AdapterUserAttributes<A>, UserAttrs>;
 
 	/**
 	 * Creates a new nyx-auth instance.
@@ -127,7 +112,7 @@ export class Nyx<
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
 	 * @throws {Error} If `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
 	 */
-	constructor(options: NyxOptions<SessionSelect, SessionInsert, SessionAttrs, UserSelect, UserInsert, UserAttrs>) {
+	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs>) {
 		const inactivityTimeout = options.session.inactivityTimeout ?? new TimeSpan(10, "d");
 		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
 

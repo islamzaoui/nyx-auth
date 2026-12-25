@@ -36,7 +36,8 @@
  * });
  * ```
  */
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "@nyx-auth/core";
+import type { Adapter, Attributes } from "@nyx-auth/core";
+import type { Table } from "drizzle-orm";
 import { getTableName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
@@ -45,194 +46,91 @@ import type { MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
 import { createMySQLAdapter } from "./drivers/mysql";
 import type { PgSessionTable, PgUserTable } from "./drivers/postgresql";
 import { createPostgresAdapter } from "./drivers/postgresql";
+import type { SessionColumns, UserColumns } from "./drivers/rows";
 import type { SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
 import { createSQLiteAdapter } from "./drivers/sqlite";
 
 export type { MySQLSessionTable, MySQLUserTable, PgSessionTable, PgUserTable, SQLiteSessionTable, SQLiteUserTable };
 
-type BaseColumnNames = "id" | "userId" | "secretHash" | "createdAt" | "lastVerifiedAt";
+type InferableTable = { $inferSelect: object; $inferInsert: object };
 
-type UserBaseColumnNames = "id";
+/** The attributes of a table: every column except the base ones managed by nyx-auth. */
+type TableAttributes<T extends InferableTable, BaseColumns> = Attributes<
+	{ [K in keyof T["$inferSelect"] as Exclude<K, keyof BaseColumns>]: T["$inferSelect"][K] },
+	{ [K in keyof T["$inferInsert"] as Exclude<K, keyof BaseColumns>]: T["$inferInsert"][K] }
+>;
 
-type InferTableSelect<T, Base extends string> = T extends { $inferSelect: infer Select }
-	? { [K in keyof Select as K extends Base ? never : K]: Select[K] }
-	: Record<string, never>;
-
-type InferTableInsert<T, Base extends string> = T extends { $inferInsert: infer Insert }
-	? { [K in keyof Insert as K extends Base ? never : K]: Insert[K] }
-	: Record<string, never>;
-
-type InferTableAttributes<T> = Attributes<InferTableSelect<T, BaseColumnNames>, InferTableInsert<T, BaseColumnNames>>;
-type InferUserTableAttributes<T> = Attributes<InferTableSelect<T, UserBaseColumnNames>, InferTableInsert<T, UserBaseColumnNames>>;
-
-type DrizzleAdapterConfig =
-	| {
-			dialect: "sqlite";
-			db: SQLiteAsyncDatabase<any, any, any>;
-			tables: { sessions: SQLiteSessionTable; users: SQLiteUserTable };
-	  }
-	| {
-			dialect: "postgres";
-			db: PgAsyncDatabase<any, any>;
-			tables: { sessions: PgSessionTable; users: PgUserTable };
-	  }
-	| {
-			dialect: "mysql";
-			db: MySqlAsyncDatabase<any, any>;
-			tables: { sessions: MySQLSessionTable; users: MySQLUserTable };
-	  };
+/** The {@link Adapter} for a pair of tables, typed to their attributes. */
+type TablesAdapter<S extends InferableTable, U extends InferableTable> = Adapter<TableAttributes<S, SessionColumns>, TableAttributes<U, UserColumns>>;
 
 /**
- * A Drizzle ORM {@link Adapter} for nyx-auth.
+ * Drizzle ORM adapters for nyx-auth, one factory per dialect.
  *
- * Use the static factories {@link DrizzleAdapter.sqlite},
- * {@link DrizzleAdapter.postgres} and {@link DrizzleAdapter.mysql} instead of
- * the constructor — they infer your attribute types from your table
- * definitions.
+ * The session and user attribute types are inferred from your table
+ * definitions, so no explicit generics are needed.
  *
- * @typeParam A - Session {@link Attributes}, inferred from the session table.
- * @typeParam UA - User {@link Attributes}, inferred from the user table.
+ * ### Example
+ *
+ * ```ts
+ * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+ * import { db } from "./db";
+ * import { sessions, users } from "./db/schema";
+ *
+ * const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
+ * ```
  */
-export class DrizzleAdapter<A extends Attributes = Attributes, UA extends Attributes = Attributes> implements Adapter<A, UA> {
-	private driver: Adapter<A, UA>;
-
+export const DrizzleAdapter = {
 	/**
-	 * Creates a drizzle adapter for the given database and tables.
-	 *
-	 * Prefer the static factories ({@link DrizzleAdapter.sqlite},
-	 * {@link DrizzleAdapter.postgres}, {@link DrizzleAdapter.mysql}), which
-	 * infer the session and user attribute types from your table definitions.
-	 *
-	 * @param config - The dialect, database instance and tables to use.
-	 */
-	constructor(config: DrizzleAdapterConfig) {
-		if (getTableName(config.tables.sessions) === getTableName(config.tables.users)) {
-			throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${getTableName(config.tables.sessions)}"`);
-		}
-		if (config.dialect === "sqlite") {
-			this.driver = createSQLiteAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
-		} else if (config.dialect === "postgres") {
-			this.driver = createPostgresAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
-		} else {
-			this.driver = createMySQLAdapter<A, UA>(config.db, config.tables.sessions, config.tables.users);
-		}
-	}
-
-	/**
-	 * Creates a SQLite adapter. The session and user attribute types are
-	 * inferred from your table definitions.
-	 *
-	 * ### Example
-	 *
-	 * ```ts
-	 * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-	 * import { db } from "./db";
-	 * import { sessions, users } from "./db/schema";
-	 *
-	 * const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions, users } });
-	 * ```
+	 * Creates a SQLite adapter.
 	 *
 	 * @param config - The database instance and session/user tables.
-	 * @typeParam T - The session table type.
-	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @returns An adapter typed to the tables' attributes.
+	 * @throws {Error} If both tables have the same name.
 	 */
-	static sqlite<T extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
+	sqlite<S extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
 		db: SQLiteAsyncDatabase<any, any, any>;
-		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "sqlite", ...config });
-	}
+		tables: { sessions: S; users: U };
+	}): TablesAdapter<S, U> {
+		assertDistinctNames(config.tables);
+		return createSQLiteAdapter(config.db, config.tables.sessions, config.tables.users);
+	},
 
 	/**
-	 * Creates a PostgreSQL adapter. The session and user attribute types are
-	 * inferred from your table definitions.
-	 *
-	 * ### Example
-	 *
-	 * ```ts
-	 * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-	 * import { db } from "./db";
-	 * import { sessions, users } from "./db/schema";
-	 *
-	 * const adapter = DrizzleAdapter.postgres({ db, tables: { sessions, users } });
-	 * ```
+	 * Creates a PostgreSQL adapter.
 	 *
 	 * @param config - The database instance and session/user tables.
-	 * @typeParam T - The session table type.
-	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @returns An adapter typed to the tables' attributes.
+	 * @throws {Error} If both tables have the same name.
 	 */
-	static postgres<T extends PgSessionTable, U extends PgUserTable>(config: {
+	postgres<S extends PgSessionTable, U extends PgUserTable>(config: {
 		db: PgAsyncDatabase<any, any>;
-		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "postgres", ...config });
-	}
+		tables: { sessions: S; users: U };
+	}): TablesAdapter<S, U> {
+		assertDistinctNames(config.tables);
+		return createPostgresAdapter(config.db, config.tables.sessions, config.tables.users);
+	},
 
 	/**
-	 * Creates a MySQL adapter. The session and user attribute types are
-	 * inferred from your table definitions.
-	 *
-	 * ### Example
-	 *
-	 * ```ts
-	 * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-	 * import { db } from "./db";
-	 * import { sessions, users } from "./db/schema";
-	 *
-	 * const adapter = DrizzleAdapter.mysql({ db, tables: { sessions, users } });
-	 * ```
+	 * Creates a MySQL adapter.
 	 *
 	 * @param config - The database instance and session/user tables.
-	 * @typeParam T - The session table type.
-	 * @typeParam U - The user table type.
-	 * @returns A `DrizzleAdapter` typed to the tables' attributes.
+	 * @returns An adapter typed to the tables' attributes.
+	 * @throws {Error} If both tables have the same name.
 	 */
-	static mysql<T extends MySQLSessionTable, U extends MySQLUserTable>(config: {
+	mysql<S extends MySQLSessionTable, U extends MySQLUserTable>(config: {
 		db: MySqlAsyncDatabase<any, any>;
-		tables: { sessions: T; users: U };
-	}): DrizzleAdapter<InferTableAttributes<T>, InferUserTableAttributes<U>> {
-		return new DrizzleAdapter({ dialect: "mysql", ...config });
-	}
+		tables: { sessions: S; users: U };
+	}): TablesAdapter<S, U> {
+		assertDistinctNames(config.tables);
+		return createMySQLAdapter(config.db, config.tables.sessions, config.tables.users);
+	},
+};
 
-	insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
-		return this.driver.insertSession(session);
-	}
-
-	updateSessionbyId(sessionId: string, session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>): Promise<void> {
-		return this.driver.updateSessionbyId(sessionId, session);
-	}
-
-	deleteSessionById(sessionId: string): Promise<boolean> {
-		return this.driver.deleteSessionById(sessionId);
-	}
-
-	deleteSessionsByUserId(userId: string): Promise<boolean> {
-		return this.driver.deleteSessionsByUserId(userId);
-	}
-
-	deleteExpiredSessions(olderThan: Date): Promise<number> {
-		return this.driver.deleteExpiredSessions(olderThan);
-	}
-
-	insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
-		return this.driver.insertUser(user);
-	}
-
-	findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
-		return this.driver.findUserById(userId);
-	}
-
-	updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<void> {
-		return this.driver.updateUserbyId(userId, user);
-	}
-
-	deleteUserById(userId: string): Promise<void> {
-		return this.driver.deleteUserById(userId);
-	}
-
-	findSessionWithUserById(sessionId: string): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null> {
-		return this.driver.findSessionWithUserById(sessionId);
+// The tables are joined in a single query, where same-named tables (e.g. in
+// different schemas) would make the column references ambiguous.
+function assertDistinctNames(tables: { sessions: Table; users: Table }): void {
+	const name = getTableName(tables.sessions);
+	if (name === getTableName(tables.users)) {
+		throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${name}"`);
 	}
 }

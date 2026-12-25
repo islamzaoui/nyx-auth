@@ -1,11 +1,11 @@
-import type { Adapter, Attributes, DatabaseSession } from "../adapter";
+import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "../adapter";
 import type { Nyx, NyxOptions } from "../core";
-import type { NyxError } from "../errors";
-import { toNyxError } from "../errors";
+import { NyxError, toNyxError } from "../errors";
 import type { TimeSpan } from "../time-span";
+import type { MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
+import { toNyxUser } from "../types";
 import { stripSessionReservedAttributes } from "../utils/attributes";
 import { constantTimeEqual, generateSessionId, hashSecret } from "../utils/crypto";
-import type { Session, User } from "../utils/types";
 import type { UserAPI } from "./user";
 
 const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{20,64}\.[a-kmnp-z2-9]{20,64}$/;
@@ -23,33 +23,31 @@ const DUMMY_SECRET_HASH = new Uint8Array(32);
  * Handles creating, validating, invalidating and updating sessions. Public
  * methods throw a {@link NyxError} on failure.
  *
- * @typeParam Select - Session attributes as stored in the database.
- * @typeParam Insert - Session attributes accepted when creating a session.
+ * @typeParam A - Session {@link Attributes} of the adapter.
+ * @typeParam UA - User {@link Attributes} of the adapter.
  * @typeParam SessionAttrs - Session attributes exposed to the application.
- * @typeParam UserSelect - User attributes as stored in the database.
  * @typeParam UserAttrs - User attributes exposed to the application.
  */
 export class SessionAPI<
-	Select extends object = object,
-	Insert extends object = object,
-	SessionAttrs extends object = Select,
-	UserSelect extends object = object,
-	UserAttrs extends object = UserSelect,
+	A extends Attributes,
+	UA extends Attributes,
+	SessionAttrs extends MappedSessionAttributes,
+	UserAttrs extends MappedUserAttributes,
 > {
-	private readonly adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect>>;
+	private readonly adapter: Adapter<A, UA>;
 	private readonly inactivityTimeout: TimeSpan;
 	private readonly activityCheckInterval: TimeSpan;
 	private readonly now: () => Date;
-	private readonly mapSessionAttributes: (databaseSessionAttributes: Select) => SessionAttrs;
-	private readonly mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs;
+	private readonly mapSessionAttributes: (attributes: A["select"]) => SessionAttrs;
+	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
 
 	constructor(
-		adapter: Adapter<Attributes<Select, Insert>, Attributes<UserSelect>>,
+		adapter: Adapter<A, UA>,
 		inactivityTimeout: TimeSpan,
 		activityCheckInterval: TimeSpan,
 		now: () => Date,
-		mapSessionAttributes: (databaseSessionAttributes: Select) => SessionAttrs,
-		mapUserAttributes: (databaseUserAttributes: UserSelect) => UserAttrs
+		mapSessionAttributes: (attributes: A["select"]) => SessionAttrs,
+		mapUserAttributes: (attributes: UA["select"]) => UserAttrs
 	) {
 		this.adapter = adapter;
 		this.inactivityTimeout = inactivityTimeout;
@@ -60,26 +58,12 @@ export class SessionAPI<
 	}
 
 	/**
-	 * The inferred shape of sessions handled by this instance.
-	 *
-	 * Use `typeof nyx.session.$infer` to derive the session type:
-	 *
-	 * ```ts
-	 * import { nyx } from "./nyx";
-	 *
-	 * export type Session = typeof nyx.session.$infer;
-	 * ```
-	 */
-	get $infer(): Session<SessionAttrs> {
-		return {} as Session<SessionAttrs>;
-	}
-
-	/**
 	 * Creates a new session for a user and returns the session token and value.
 	 *
 	 * The token is the credential to give to the client (e.g. via a cookie) —
 	 * it contains the session secret and can only be seen once. The session
-	 * value is the public shape exposed to the application.
+	 * value is the same {@link NyxSession} that {@link SessionAPI#validateToken}
+	 * returns, so its user is fetched before the session is inserted.
 	 *
 	 * ### Example
 	 *
@@ -96,10 +80,16 @@ export class SessionAPI<
 	 * @param userId - The id of the user the session belongs to.
 	 * @param attributes - Session attributes to store.
 	 * @returns The session token and value.
-	 * @throws {NyxError} If the operation fails.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `FOREIGN_KEY_VIOLATION` if the user does not exist.
 	 */
-	async create(userId: string, attributes: Insert): Promise<{ token: string; value: Session<SessionAttrs> }> {
+	async create(userId: string, attributes: A["insert"]): Promise<{ token: string; value: NyxSession<SessionAttrs, UserAttrs> }> {
 		try {
+			// Not left to the insert below: databases that don't enforce foreign
+			// keys would store a session that can never be validated.
+			const user = await this.adapter.findUserById(userId);
+			if (!user) throw new NyxError({ code: "FOREIGN_KEY_VIOLATION" });
+
 			const now = this.now();
 
 			const id = generateSessionId();
@@ -119,7 +109,7 @@ export class SessionAPI<
 
 			return {
 				token,
-				value: this.toPublicSession(insertResult),
+				value: this.toNyxSession(insertResult, user),
 			};
 		} catch (cause) {
 			throw toNyxError(cause);
@@ -127,7 +117,7 @@ export class SessionAPI<
 	}
 
 	/**
-	 * Validates a session token and returns the session and its user.
+	 * Validates a session token and returns the session, including its user.
 	 *
 	 * - Returns `null` when the token is malformed, the session does not
 	 *   exist, the secret is wrong, or the session has expired.
@@ -138,18 +128,18 @@ export class SessionAPI<
 	 * ### Example
 	 *
 	 * ```ts
-	 * const result = await nyx.session.validateToken(token);
-	 * if (!result) {
+	 * const session = await nyx.session.validateToken(token);
+	 * if (!session) {
 	 * 	// not authenticated
 	 * }
-	 * const { session, user } = result;
+	 * session.user.id;
 	 * ```
 	 *
 	 * @param token - The session token, e.g. read from a cookie.
-	 * @returns The validated session and its user, or `null` if invalid.
+	 * @returns The validated session, or `null` if invalid.
 	 * @throws {NyxError} If the operation fails.
 	 */
-	async validateToken(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
+	async validateToken(token: string): Promise<NyxSession<SessionAttrs, UserAttrs> | null> {
 		try {
 			return await this.validateTokenInternal(token);
 		} catch (cause) {
@@ -157,7 +147,7 @@ export class SessionAPI<
 		}
 	}
 
-	private async validateTokenInternal(token: string): Promise<{ session: Session<SessionAttrs>; user: User<UserAttrs> } | null> {
+	private async validateTokenInternal(token: string): Promise<NyxSession<SessionAttrs, UserAttrs> | null> {
 		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
 
 		const tokenParts = token.split(".");
@@ -209,13 +199,7 @@ export class SessionAPI<
 			} catch {}
 		}
 
-		return {
-			session: this.toPublicSession(dbSession, lastVerifiedAt),
-			user: {
-				...this.mapUserAttributes(dbUser.attributes),
-				id: dbUser.id,
-			},
-		};
+		return this.toNyxSession({ ...dbSession, lastVerifiedAt }, dbUser);
 	}
 
 	/**
@@ -224,9 +208,9 @@ export class SessionAPI<
 	 * ### Example
 	 *
 	 * ```ts
-	 * const result = await nyx.session.validateToken(token);
-	 * if (result) {
-	 * 	await nyx.session.invalidate(result.session.id);
+	 * const session = await nyx.session.validateToken(token);
+	 * if (session) {
+	 * 	await nyx.session.invalidate(session.id);
 	 * }
 	 * ```
 	 *
@@ -292,7 +276,7 @@ export class SessionAPI<
 	 * `userId`, `secretHash`, `createdAt`, `lastVerifiedAt`) are ignored.
 	 * @throws {NyxError} If the operation fails.
 	 */
-	async updateAttributes(sessionId: string, attributes: Partial<Select>): Promise<void> {
+	async updateAttributes(sessionId: string, attributes: Partial<A["insert"]>): Promise<void> {
 		try {
 			await this.adapter.updateSessionbyId(sessionId, {
 				attributes: stripSessionReservedAttributes(attributes),
@@ -302,7 +286,7 @@ export class SessionAPI<
 		}
 	}
 
-	private async checkSessionExpiry(session: DatabaseSession<Select>, now: Date): Promise<DatabaseSession<Select> | null> {
+	private async checkSessionExpiry(session: DatabaseSession<A["select"]>, now: Date): Promise<DatabaseSession<A["select"]> | null> {
 		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds, so failures are
@@ -323,15 +307,15 @@ export class SessionAPI<
 		void constantTimeEqual(secretHash, DUMMY_SECRET_HASH);
 	}
 
-	private toPublicSession(session: DatabaseSession<Select>, lastVerifiedAt: Date = session.lastVerifiedAt): Session<SessionAttrs> {
+	private toNyxSession(session: DatabaseSession<A["select"]>, user: DatabaseUser<UA["select"]>): NyxSession<SessionAttrs, UserAttrs> {
 		// The mapped attributes are spread first so they can never override the
-		// base fields managed by nyx-auth (id, userId, createdAt, lastVerifiedAt).
+		// fields managed by nyx-auth (id, createdAt, lastVerifiedAt, user).
 		return {
 			...this.mapSessionAttributes(session.attributes),
 			id: session.id,
-			userId: session.userId,
 			createdAt: session.createdAt,
-			lastVerifiedAt,
+			lastVerifiedAt: session.lastVerifiedAt,
+			user: toNyxUser(user, this.mapUserAttributes),
 		};
 	}
 }

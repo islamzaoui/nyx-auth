@@ -31,10 +31,22 @@
  *
  * // Create a session and validate it later
  * const created = await nyx.session.create(userId, { ipAddress: "127.0.0.1" });
- * const result = await nyx.session.validateToken(created.token);
+ * const session = await nyx.session.validateToken(created.token);
+ * session?.user.id;
  * ```
  */
-export { type Adapter, AdapterError, type AdapterErrorCode, type Attributes, type DatabaseSession, type DatabaseUser } from "./adapter";
+export {
+	type Adapter,
+	AdapterError,
+	type AdapterErrorCode,
+	type Attributes,
+	type DatabaseSession,
+	type DatabaseSessionUpdate,
+	type DatabaseSessionWithUser,
+	type DatabaseUser,
+	type DatabaseUserUpdate,
+} from "./adapter";
 export { Nyx, type NyxOptions } from "./core";
 export { NyxError, type NyxErrorCode } from "./errors";
 export { TimeSpan } from "./time-span";
+export type { InferSession, InferUser, NyxSession, NyxUser } from "./types";

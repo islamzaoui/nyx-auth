@@ -45,7 +45,7 @@ function createAdapter() {
 	return { adapter, sqlite };
 }
 
-async function insertSession(adapter: DrizzleAdapter, id: string, userId: string, lastVerifiedAt: Date) {
+async function insertSession(adapter: ReturnType<typeof createAdapter>["adapter"], id: string, userId: string, lastVerifiedAt: Date) {
 	return adapter.insertSession({
 		id,
 		userId,
@@ -192,11 +192,12 @@ describe("DrizzleAdapter sqlite", () => {
 		const createdUser = expectResult(await nyx.user.create({ email: "a@b.c" }));
 		const { token, value } = expectResult(await nyx.session.create(createdUser.id, { ipAddress: "1.2.3.4" }));
 
-		const { session, user } = expectResult(await nyx.session.validateToken(token));
+		const session = expectResult(await nyx.session.validateToken(token));
 		expect(session.id).toBe(value.id);
 		expect(session.ipAddress).toBe("1.2.3.4");
-		expect(user.email).toBe("a@b.c");
-		expect("secretHash" in session).toBe(false);
+		expect(session.user).toEqual({ id: createdUser.id, email: "a@b.c" });
+		expect(session).not.toHaveProperty("secretHash");
+		expect(session).not.toHaveProperty("userId");
 	});
 
 	test("treats a text-typed secretHash column as an invalid session", async () => {
