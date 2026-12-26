@@ -1,42 +1,107 @@
 # @nyx-auth/core
 
-> [!IMPORTANT]  
-> Nyx implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts) behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3), with a few personal modifications. The API is not stable and may change in the future. Use at your own risk.
+[![npm version](https://img.shields.io/npm/v/@nyx-auth/core)](https://www.npmjs.com/package/@nyx-auth/core)
+[![License](https://img.shields.io/npm/l/@nyx-auth/core)](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
 
-The core library for nyx-auth. Provides session management and user management via a namespaced API.
+Type-safe session and user management for TypeScript, on top of your own database.
+
+- **Database sessions.** Revoke one session or all of a user's at any time.
+- **Secrets are hashed.** A leaked sessions table contains no usable tokens.
+- **Types come from your schema.** Session and user attributes are inferred from the adapter.
+- **Nothing leaks by default.** Your app only receives the columns you choose to expose.
+- **Framework agnostic.** nyx-auth never touches requests or cookies, and has no runtime dependencies.
+
+> [!IMPORTANT]
+> nyx-auth is `0.x`: the API is not stable, and minor versions can contain breaking changes. Read the [changelog](https://github.com/islamzaoui/nyx-auth/blob/main/packages/core/CHANGELOG.md) before upgrading.
+
+## Contents
+
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Attributes and types](#attributes-and-types)
+- [Sessions](#sessions)
+- [Users](#users)
+- [Error handling](#error-handling)
+- [Logging](#logging)
+- [Security](#security)
+- [API reference](#api-reference)
+- [Custom adapters](#custom-adapters)
 
 ## Installation
 
 ```bash
 bun add @nyx-auth/core
+# or: npm install @nyx-auth/core
 ```
 
-## Usage
+You also need an adapter for your database:
 
-### Create instance & Infer types
+| Adapter                                                                                                  | Databases                 |
+| -------------------------------------------------------------------------------------------------------- | ------------------------- |
+| [`@nyx-auth/drizzle-adapter`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter) | SQLite, PostgreSQL, MySQL |
+| [Your own](#custom-adapters)                                                                             | Anything else             |
+
+The package is ESM only, and needs a runtime with the Web Crypto API available as `crypto`.
+
+## Quick start
+
+Create one instance and share it across your app. This example uses the Drizzle adapter, whose README covers the [table schema](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter#define-your-tables).
 
 ```ts
+// src/lib/nyx.ts
 import { type InferSession, type InferUser, Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter"; // or any other adapter
+import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
 
-const nyx = new Nyx({
+import { db } from "./db";
+import { sessions, users } from "./db/schema";
+
+export const nyx = new Nyx({
 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
 	session: {
-		mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
+		mapSessionAttributes: (attributes) => ({
+			ipAddress: attributes.ipAddress,
+			userAgent: attributes.userAgent,
+		}),
 	},
 	user: {
-		mapUserAttributes: (attributes) => ({
-			email: attributes.email,
-		}),
+		mapUserAttributes: (attributes) => ({ email: attributes.email }),
 	},
 });
 
-// Type inference
-type Session = InferSession<typeof nyx>;
-type User = InferUser<typeof nyx>; // same as Session["user"]
+export type Session = InferSession<typeof nyx>;
+export type User = InferUser<typeof nyx>;
 ```
 
-A session is a single object: the fields managed by nyx-auth, your mapped session attributes, and the user it belongs to.
+Then use it in your routes. Password hashing and cookies are up to you:
+
+```ts
+// Sign up
+const user = await nyx.user.create({ email, passwordHash: await hashPassword(password) });
+
+// Sign in
+const existing = await nyx.user.raw.findUnique("email", email);
+if (!existing || !(await verifyPassword(existing.passwordHash, password))) {
+	return; // invalid credentials
+}
+const { token } = await nyx.session.create(existing.id, { ipAddress, userAgent });
+// Send `token` to the client in a cookie, it can't be read again
+
+// Authenticate a request
+const session = await nyx.session.validateToken(token);
+if (!session) {
+	return; // not signed in
+}
+session.user.email;
+
+// Sign out
+await nyx.session.invalidate(session.id);
+```
+
+For a complete app with cookies, CSRF protection and rate limiting, see the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle). Read [Security](#security) before going to production.
+
+## Attributes and types
+
+Attributes are the columns you add to the session and user tables, such as an email or an IP address. The two mappers decide which of them your app receives:
 
 ```ts
 type Session = {
@@ -44,6 +109,7 @@ type Session = {
 	createdAt: Date;
 	lastVerifiedAt: Date;
 	ipAddress: string; // from mapSessionAttributes
+	userAgent: string; // from mapSessionAttributes
 	user: {
 		id: string;
 		email: string; // from mapUserAttributes
@@ -51,135 +117,103 @@ type Session = {
 };
 ```
 
-### Session management
+Both mappers are **required**, so that sensitive columns like `passwordHash`, TOTP secrets or provider tokens never reach your app, or a client, by accident. Only map what your app needs.
+
+The keys set by nyx-auth can't be returned from a mapper, which is a type error: `id` for users, and `id`, `createdAt`, `lastVerifiedAt` and `user` for sessions.
+
+## Sessions
+
+### Creating and validating
+
+`create` returns the `token` to give to the client, and the session as `value`. `validateToken` returns the session and its user, or `null` if the token is malformed, unknown, wrong or expired.
 
 ```ts
-const sessionResult = await nyx.session.create(userId, { ipAddress: "..." });
-const { token, value: session } = sessionResult;
-
-const validated = await nyx.session.validateToken(token);
-if (validated) {
-	validated.id;
-	validated.user.id;
-}
-
-const deleted = await nyx.session.invalidate(sessionId); // false if no session matched
-const allDeleted = await nyx.session.invalidateAll(userId); // false if the user had no sessions
-await nyx.session.updateAttributes(sessionId, { ipAddress: "..." });
+const { token, value } = await nyx.session.create(userId, { ipAddress, userAgent });
+const session = await nyx.session.validateToken(token);
 ```
 
-### User management
+### Expiration
 
-```ts
-const user = await nyx.user.create({ email, passwordHash });
-
-const existingUser = await nyx.user.get(userId);
-const userByEmail = await nyx.user.findUnique("email", email);
-await nyx.user.updateAttributes(userId, { email: "new@example.com" });
-await nyx.user.delete(userId);
-```
-
-> [!IMPORTANT]
-> `mapUserAttributes` and `mapSessionAttributes` are **required**. They map
-> the raw user/session table columns (except reserved ones) to what your app
-> receives from `validateToken()` and `user.get()`. Without them, every column
-> — including `passwordHash`, TOTP secrets, or OAuth provider tokens — would
-> be returned to your application and could leak to any client you serialize
-> the user object to. Only map the fields your app needs.
->
-> The keys set by nyx-auth can't be returned from the mappers: `id` for users,
-> and `id`, `createdAt`, `lastVerifiedAt` and `user` for sessions. Doing so is
-> a type error.
-
-#### Reading sensitive attributes
-
-`nyx.user.raw` returns users with every stored attribute, skipping
-`mapUserAttributes`. Use it on the server when you need a sensitive one, such
-as the password hash when signing in:
-
-```ts
-const user = await nyx.user.raw.findUnique("email", email);
-if (!user || !(await verifyPassword(user.passwordHash, password))) {
-	// invalid credentials
-}
-```
-
-Never send a raw user to a client.
-
-#### Unique fields
-
-`findUnique` autocompletes every user field and infers the type of its value.
-Types can't tell which columns are unique, so the adapter checks that at
-runtime: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`
-on the first call. Values are passed to the database as is and compared by its
-rules, which are case-sensitive in SQLite and PostgreSQL but not in MySQL by
-default. Validate them the same way as before storing them, e.g. by only
-accepting lowercase emails.
-
-## Session expiration
-
-By default, a session expires after 10 days without activity, and using it extends it. Change the duration with `inactivityTimeout`:
-
-```ts
-session: {
-	inactivityTimeout: new TimeSpan(30, "d"),
-	// ...
-}
-```
-
-To make sessions expire at a fixed time after signing in, no matter how much they are used, set `absoluteTimeout` instead:
-
-```ts
-session: {
-	absoluteTimeout: new TimeSpan(12, "h"),
-	// ...
-}
-```
-
-Set both to expire sessions at whichever comes first, e.g. after 30 days without activity, and after 90 days in any case:
-
-```ts
-session: {
-	inactivityTimeout: new TimeSpan(30, "d"),
-	absoluteTimeout: new TimeSpan(90, "d"),
-	// ...
-}
-```
-
-The 10 day inactivity timeout only applies when neither is set. Expiration is computed from the current options, so changing them also applies to existing sessions.
-
-## TimeSpan
-
-A helper for specifying time durations in configuration options.
+| Options                                | A session expires                                      |
+| -------------------------------------- | ------------------------------------------------------ |
+| Neither (default)                      | after 10 days without activity                         |
+| `inactivityTimeout`                    | after that long without activity                       |
+| `absoluteTimeout`                      | that long after it was created, however much it's used |
+| `inactivityTimeout`, `absoluteTimeout` | at whichever comes first                               |
 
 ```ts
 import { TimeSpan } from "@nyx-auth/core";
 
-const span = new TimeSpan(30, "m"); // 30 minutes
-const span = new TimeSpan(7, "d"); // 7 days
+const nyx = new Nyx({
+	session: {
+		inactivityTimeout: new TimeSpan(30, "d"),
+		absoluteTimeout: new TimeSpan(90, "d"),
+		// ...
+	},
+	// ...
+});
 ```
 
-| Unit | TimeSpanUnit |
-| ---- | ------------ |
-| `ms` | milliseconds |
-| `s`  | seconds      |
-| `m`  | minutes      |
-| `h`  | hours        |
-| `d`  | days         |
-| `w`  | weeks        |
+Activity is recorded in `lastVerifiedAt`, which `validateToken` refreshes at most once per `activityCheckInterval` (1 hour by default) to avoid a write on every request.
 
-**Methods:**
+Expiration is computed from the current options, so changing them also affects existing sessions.
 
-| Method                                | Returns   |
-| ------------------------------------- | --------- |
-| `milliseconds()`                      | `number`  |
-| `seconds()`                           | `number`  |
-| `toDate()`                            | `Date`    |
-| `elapsedSince(from: Date, now: Date)` | `boolean` |
+### Invalidating
+
+```ts
+await nyx.session.invalidate(sessionId); // sign out
+await nyx.session.invalidateAll(userId); // sign out everywhere
+```
+
+Both return `false` if there was nothing to delete.
+
+### Cleaning up expired sessions
+
+An expired session is only deleted when its token is used again. Remove the rest regularly, e.g. from a cron job:
+
+```ts
+const deletedCount = await nyx.session.invalidateExpiredSessions();
+```
+
+### Updating attributes
+
+```ts
+await nyx.session.updateAttributes(sessionId, { ipAddress });
+```
+
+Fields set to `undefined` are ignored. Pass `null` to clear a column. The same applies to users.
+
+## Users
+
+```ts
+const user = await nyx.user.create({ email, passwordHash });
+
+await nyx.user.get(user.id);
+await nyx.user.findUnique("email", email);
+await nyx.user.updateAttributes(user.id, { email: "new@example.com" });
+await nyx.user.delete(user.id); // deletes their sessions too
+```
+
+### Looking up by a unique field
+
+`findUnique` autocompletes every user field, since types can't tell which columns are unique. The adapter checks that when called: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`.
+
+Values are compared by your database's rules, which are case-sensitive in SQLite and PostgreSQL, but not in MySQL by default. Normalize them the same way before storing and looking them up, e.g. by lowercasing emails.
+
+### Reading sensitive attributes
+
+`nyx.user.raw` skips `mapUserAttributes` and returns every stored attribute. Use it on the server when you need one, such as the password hash when signing in:
+
+```ts
+const user = await nyx.user.raw.findUnique("email", email);
+user?.passwordHash;
+```
+
+Never send a raw user to a client.
 
 ## Error handling
 
-Every method throws a `NyxError` on failure, with a typed `code` telling you what went wrong. Expected outcomes, such as an invalid token or an unknown user, are returned as `null` or `false` instead.
+Methods throw a `NyxError` on failure, with a typed `code`. Expected outcomes, such as an invalid token or an unknown user, are returned as `null` or `false` instead.
 
 ```ts
 import { NyxError } from "@nyx-auth/core";
@@ -188,73 +222,151 @@ try {
 	await nyx.user.create({ email, passwordHash });
 } catch (error) {
 	if (NyxError.is("USER_ALREADY_EXISTS", error)) {
-		// The email is already taken
-		return;
+		return; // the email is taken
 	}
 	throw error;
 }
 ```
 
-| Code                  | Meaning                                                                        |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `USER_ALREADY_EXISTS` | Another user already has one of the unique attributes, e.g. the email is taken |
-| `USER_NOT_FOUND`      | The user to create a session for does not exist                                |
-| `USER_IN_USE`         | The user cannot be deleted because other records still depend on it            |
-| `FIELD_NOT_UNIQUE`    | `findUnique` was called with a field that is not unique, named in the `cause`  |
-| `ADAPTER_ERROR`       | The adapter failed for any other reason, e.g. the database is unreachable      |
-| `UNEXPECTED_ERROR`    | Something other than the adapter failed, e.g. an attribute mapper threw        |
+| Code                  | Meaning                                                                       |
+| --------------------- | ----------------------------------------------------------------------------- |
+| `USER_ALREADY_EXISTS` | Another user has one of the unique attributes, e.g. the email is taken        |
+| `USER_NOT_FOUND`      | The user to create a session for does not exist                               |
+| `USER_IN_USE`         | The user can't be deleted because other records still depend on it            |
+| `FIELD_NOT_UNIQUE`    | `findUnique` was called with a field that is not unique, named in the `cause` |
+| `ADAPTER_ERROR`       | The adapter failed for any other reason, e.g. the database is unreachable     |
+| `UNEXPECTED_ERROR`    | Something other than the adapter failed, e.g. a mapper threw                  |
 
-The original error is available via `error.cause`.
+The original error is available as `error.cause`. Don't send it to clients, as it can contain database internals.
 
 ## Logging
 
-Nothing is logged by default. Pass your `logger` to see what isn't thrown. `console`, Pino, Winston and any other logger with `debug` and `warn` methods work as is:
+Nothing is logged by default. Pass a `logger` to see what isn't thrown. `console`, Pino, Winston and any other logger with `debug` and `warn` methods work as is:
 
 ```ts
 const nyx = new Nyx({
-	logger: console, // or pino(), winston.createLogger(), ...
+	logger: console,
 	// ...
 });
 ```
 
-| Level   | Logged when                                                                                                             |
-| ------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `warn`  | `validateToken` failed to refresh `lastVerifiedAt` or to delete an expired session, with the reason                     |
-| `debug` | `validateToken` rejected a token because it is malformed, its session is not found or expired, or its secret is wrong    |
+| Level   | Logged when                                                                                    |
+| ------- | ---------------------------------------------------------------------------------------------- |
+| `warn`  | `validateToken` failed to refresh `lastVerifiedAt` or to delete an expired session             |
+| `debug` | `validateToken` rejected a token, with the reason: malformed, not found, wrong secret, expired |
 
-Each method is called with a single string.
+Tokens and secrets are never logged. Thrown errors aren't either, so your app can handle them once. A logger that throws never affects the result.
 
-Session tokens and secrets are never logged. Errors thrown as a `NyxError` aren't logged either, so your app can handle them once. A logger that throws never affects the result.
+## Security
+
+### How tokens work
+
+A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in the secret. Only the SHA-256 hash of the secret is stored, and it is compared in constant time. The id alone is not a credential.
+
+### What your app must do
+
+- **Authorize with `validateToken` only,** on the server and on every request. Never grant access based on a session id.
+- **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`) cookie.** Never put it in `localStorage`, URLs or logs. `HttpOnly` keeps scripts from reading the token, but doesn't replace protecting against XSS.
+- **Match the cookie's `Max-Age` to the session.** Use `inactivityTimeout`, and set the cookie again after each successful validation to extend it. With only `absoluteTimeout`, use that and set the cookie once, when creating the session.
+- **Protect against CSRF.** nyx-auth doesn't see your requests, and `SameSite` alone doesn't cover requests from your subdomains. Never change state on `GET`, and reject other requests whose `Sec-Fetch-Site` header is missing or not `same-origin`. See the [auth book](https://auth.pilcrowonpaper.com/csrf).
+- **Offer to sign out everywhere.** Call `invalidateAll` when you suspect compromise, and consider offering it after a password change.
+- **Verify the user's identity before they invalidate a specific session.** Otherwise, someone with a stolen token can keep signing out the owner.
+- **Delete users with `nyx.user.delete`,** which deletes their sessions first. For users deleted any other way, add `ON DELETE CASCADE` to the sessions table. Orphaned sessions never validate, but their rows stay until `invalidateExpiredSessions` removes them.
+
+## API reference
+
+### `new Nyx(options)`
+
+| Option                          | Type                     | Default                                      |
+| ------------------------------- | ------------------------ | -------------------------------------------- |
+| `adapter`                       | `Adapter`                | (required)                                   |
+| `logger`                        | `Logger`                 | (none)                                       |
+| `session.mapSessionAttributes`  | `(attributes) => object` | (required)                                   |
+| `session.inactivityTimeout`     | `TimeSpan`               | 10 days, or none if `absoluteTimeout` is set |
+| `session.absoluteTimeout`       | `TimeSpan`               | (none)                                       |
+| `session.activityCheckInterval` | `TimeSpan`               | 1 hour                                       |
+| `user.mapUserAttributes`        | `(attributes) => object` | (required)                                   |
+| `user.createId`                 | `() => string`           | `crypto.randomUUID()`                        |
+
+The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set.
+
+### `nyx.session`
+
+| Method                                    | Returns                        |
+| ----------------------------------------- | ------------------------------ |
+| `create(userId, attributes)`              | `{ token, value: NyxSession }` |
+| `validateToken(token)`                    | `NyxSession` or `null`         |
+| `invalidate(sessionId)`                   | `boolean` (deleted?)           |
+| `invalidateAll(userId)`                   | `boolean` (deleted any?)       |
+| `invalidateExpiredSessions()`             | `number` (deleted count)       |
+| `updateAttributes(sessionId, attributes)` | `void`                         |
+
+### `nyx.user`
+
+| Method                                 | Returns             |
+| -------------------------------------- | ------------------- |
+| `create(attributes)`                   | `NyxUser`           |
+| `get(userId)`                          | `NyxUser` or `null` |
+| `findUnique(field, value)`             | `NyxUser` or `null` |
+| `updateAttributes(userId, attributes)` | `void`              |
+| `delete(userId)`                       | `void`              |
+| `raw.get(userId)`                      | raw user or `null`  |
+| `raw.findUnique(field, value)`         | raw user or `null`  |
+
+### `TimeSpan`
+
+`new TimeSpan(value, unit)`, where `unit` is `"ms"`, `"s"`, `"m"` (minutes), `"h"`, `"d"` or `"w"`.
+
+| Method                    | Returns                                                 |
+| ------------------------- | ------------------------------------------------------- |
+| `milliseconds()`          | `number`                                                |
+| `seconds()`               | `number`, e.g. for a cookie's `Max-Age`                 |
+| `toDate()`                | `Date`, that far from now                               |
+| `elapsedSince(from, now)` | `boolean`, whether it has elapsed between the two dates |
+
+### Types
+
+| Type                       | Description                                                      |
+| -------------------------- | ---------------------------------------------------------------- |
+| `InferSession<typeof nyx>` | The session returned by `validateToken`                          |
+| `InferUser<typeof nyx>`    | The user returned by `nyx.user`, same as `Session["user"]`       |
+| `InferRawUser<typeof nyx>` | The user returned by `nyx.user.raw`, with every stored attribute |
 
 ## Custom adapters
 
-Implement the `Adapter` interface to support any database or storage backend.
+Implement the `Adapter` interface to support another database. Type it with the attributes it stores, and `Nyx` infers the rest:
 
 ```ts
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
+import type { Adapter, Attributes } from "@nyx-auth/core";
+
+type SessionAttributes = Attributes<{ ipAddress: string | null }>;
+type UserAttributes = Attributes<{ email: string; passwordHash: string }>;
+
+class MyAdapter implements Adapter<SessionAttributes, UserAttributes> {
+	// ...
+}
 ```
 
-### `Adapter`
+`Attributes<Select, Insert>` takes a second type when inserting differs from reading, e.g. for columns with defaults.
 
-| Method                                    | Returns                       |
-| ----------------------------------------- | ----------------------------- |
-| `insertSession(session)`                  | `DatabaseSession`             |
-| `updateSessionbyId(sessionId, session)`   | `void`                        |
-| `deleteSessionById(sessionId)`            | `boolean` (deleted?)          |
-| `deleteSessionsByUserId(userId)`          | `boolean` (deleted?)          |
-| `deleteExpiredSessions(cutoffs)`          | `number` (deleted count)      |
-| `insertUser(user)`                        | `DatabaseUser`                |
-| `findUserById(userId)`                    | `DatabaseUser` or `null`      |
-| `findUserByUnique(field, value)`          | `DatabaseUser` or `null`      |
-| `updateUserbyId(userId, user)`            | `void`                        |
-| `deleteUserById(userId)`                  | `void`                        |
-| `findSessionWithUserById(sessionId)`      | `{ session, user }` or `null` |
+| Method                                  | Returns                       |
+| --------------------------------------- | ----------------------------- |
+| `insertSession(session)`                | `DatabaseSession`             |
+| `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` |
+| `updateSessionbyId(sessionId, session)` | `void`                        |
+| `deleteSessionById(sessionId)`          | `boolean` (deleted?)          |
+| `deleteSessionsByUserId(userId)`        | `boolean` (deleted any?)      |
+| `deleteExpiredSessions(cutoffs)`        | `number` (deleted count)      |
+| `insertUser(user)`                      | `DatabaseUser`                |
+| `findUserById(userId)`                  | `DatabaseUser` or `null`      |
+| `findUserByUnique(field, value)`        | `DatabaseUser` or `null`      |
+| `updateUserbyId(userId, user)`          | `void`                        |
+| `deleteUserById(userId)`                | `void`                        |
 
-### Type reference
+Rows separate the base columns from your attributes:
 
 ```ts
-// Shape of a raw session row from the database
-interface DatabaseSession<A = object> {
+interface DatabaseSession<A> {
 	id: string;
 	userId: string;
 	secretHash: Uint8Array;
@@ -263,132 +375,38 @@ interface DatabaseSession<A = object> {
 	attributes: A;
 }
 
-// Shape of a raw user row from the database
-interface DatabaseUser<A = object> {
+interface DatabaseUser<A> {
 	id: string;
 	attributes: A;
 }
-
-// The changes to write to a session or user row. Omitted fields are left untouched
-interface DatabaseSessionUpdate<A = object> {
-	lastVerifiedAt?: Date;
-	attributes?: Partial<A>;
-}
-interface DatabaseUserUpdate<A = object> {
-	attributes?: Partial<A>;
-}
-
-// The attribute shapes read from and written to the database.
-// Insert only needs to be set when it differs, e.g. for columns with defaults
-type Attributes<Select, Insert = Select> = {
-	select: Select;
-	insert: Insert;
-};
 ```
 
-Type your adapter with the attributes it stores, and `Nyx` infers the rest from it:
+An adapter must follow these rules:
+
+- **Store ids as given,** and `secretHash` as binary.
+- **Leave omitted fields untouched** when updating.
+- **Return `null` from `findSessionWithUserById` if the user is missing.** Fetch both in a single query, as it runs on every validation.
+- **Delete sessions at or before a cutoff** in `deleteExpiredSessions`. It receives `{ lastVerifiedAt?: Date, createdAt?: Date }`: match either one, and ignore those that are not set.
+- **Reject fields that aren't unique** in `findUserByUnique`. `field` is `id` or the name of an attribute.
+- **Throw an `AdapterError` on failure,** never return it. nyx-auth translates its `code` into the `NyxError` your app receives.
 
 ```ts
-class MyAdapter implements Adapter<Attributes<{ ipAddress: string }>, Attributes<{ email: string }>> {
-	// ...
-}
+import { AdapterError } from "@nyx-auth/core";
+
+throw new AdapterError({ operation: "insertUser", code: "UNIQUE_VIOLATION", cause: error });
 ```
 
-Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `FIELD_NOT_UNIQUE` or the default `DATABASE_ERROR`), which nyx-auth translates into the `NyxError` thrown to the application.
+| `AdapterError` code     | Throw it when                                     |
+| ----------------------- | ------------------------------------------------- |
+| `UNIQUE_VIOLATION`      | A unique column already holds the value           |
+| `FOREIGN_KEY_VIOLATION` | A referenced row doesn't exist or is still in use |
+| `FIELD_NOT_UNIQUE`      | The field of a unique lookup isn't unique         |
+| `DATABASE_ERROR`        | Anything else failed (default)                    |
 
-`deleteExpiredSessions` receives `{ lastVerifiedAt?: Date, createdAt?: Date }`, with a cutoff for each configured timeout. Delete the sessions where either date is at or before its cutoff, and ignore cutoffs that are not set.
+## Acknowledgements
 
-`findUserByUnique` receives `id` or the name of an attribute, and must throw `FIELD_NOT_UNIQUE` when that field doesn't uniquely identify a user.
+nyx-auth implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts), behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3).
 
-## API
+## License
 
-### `new Nyx(options)`
-
-| Option                          | Type                   | Default               |
-| ------------------------------- | ---------------------- | --------------------- |
-| `adapter`                       | `Adapter`              | (required)            |
-| `logger`                        | `Logger`               | (none)                |
-| `session.inactivityTimeout`     | `TimeSpan`             | `10 days`             |
-| `session.absoluteTimeout`       | `TimeSpan`             | (none)                |
-| `session.activityCheckInterval` | `TimeSpan`             | `1 hour`              |
-| `session.mapSessionAttributes`  | `(db) => SessionAttrs` | (required)            |
-| `user.createId`                 | `() => string`         | `crypto.randomUUID()` |
-| `user.mapUserAttributes`        | `(db) => UserAttrs`    | (required)            |
-
-### `nyx.session`
-
-| Method                                    | Returns                        |
-| ----------------------------------------- | ------------------------------ |
-| `create(userId, attributes)`              | `{ token, value: NyxSession }` |
-| `validateToken(token)`                    | `NyxSession` or `null`         |
-| `invalidate(id)`                          | `boolean` (deleted?)           |
-| `invalidateAll(userId)`                   | `boolean` (deleted?)           |
-| `invalidateExpiredSessions()`             | `number` (deleted count)       |
-| `updateAttributes(sessionId, attributes)` | `void`                         |
-
-`create` fetches the user before storing the session, and throws a `NyxError` with
-the code `USER_NOT_FOUND` if it does not exist.
-
-Expired sessions are only deleted when their token is used again, so call
-`invalidateExpiredSessions` regularly (e.g. from a cron job) to remove the rest.
-
-### `nyx.user`
-
-| Method                             | Returns                          |
-| ---------------------------------- | -------------------------------- |
-| `create(attributes)`               | `NyxUser`                        |
-| `get(id)`                          | `NyxUser` or `null`              |
-| `findUnique(field, value)`         | `NyxUser` or `null`              |
-| `raw.get(id)`                      | user with every column or `null` |
-| `raw.findUnique(field, value)`     | user with every column or `null` |
-| `updateAttributes(id, attributes)` | `void`                           |
-| `delete(id)`                       | `void`                           |
-
-### Types
-
-| Type                                  | Description                                                         |
-| ------------------------------------- | ------------------------------------------------------------------- |
-| `InferSession<typeof nyx>`            | The `NyxSession` of an instance                                     |
-| `InferUser<typeof nyx>`               | The `NyxUser` of an instance                                        |
-| `InferRawUser<typeof nyx>`            | The user returned by `nyx.user.raw`, with every stored attribute    |
-| `NyxSession<SessionAttrs, UserAttrs>` | `{ id, createdAt, lastVerifiedAt, ...SessionAttrs, user: NyxUser }` |
-| `NyxUser<UserAttrs>`                  | `{ id, ...UserAttrs }`                                              |
-
-## Security guidance
-
-- **Only `validateToken` authorizes.** Session IDs are not secrets — never
-  gate access with anything else.
-- **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`)
-  cookie**, with a `Max-Age` equal to `session.inactivityTimeout`. After each
-  successful validation, set the cookie again to extend its expiration along
-  with the session's. With only `session.absoluteTimeout`, use that as the
-  `Max-Age` and only set the cookie when creating the session. `HttpOnly` keeps scripts from reading the token, which
-  `localStorage` can't, but neither replaces protecting against XSS. Never put
-  the token in URLs or logs.
-- **Implement CSRF protection if the token is in a cookie.** nyx-auth doesn't
-  see your requests, so it can't do this for you, and `SameSite` alone doesn't
-  cover requests from your subdomains. Never change state on `GET`, and reject
-  other requests whose `Sec-Fetch-Site` header is missing or not `same-origin`.
-  See the [CSRF page](https://auth.pilcrowonpaper.com/csrf) of the auth book.
-- **Offer to sign out everywhere.** Call `invalidateAll(userId)` when you
-  suspect compromise, and consider asking users whether to do so after they
-  change their password. If you always do it, tell them.
-- **Verify the user's identity before they invalidate a specific session.**
-  Otherwise, someone with a stolen token can keep signing out the owner.
-- **Mappers are required.** The attribute mappers define exactly what your
-  app sees — only map the fields your app needs, and keep `passwordHash`,
-  TOTP secrets, provider tokens, etc. out of the mapped shape. Read those
-  through `nyx.user.raw`, and never send its results to a client.
-- **Delete users with `nyx.user.delete`,** which deletes their sessions first.
-  For users deleted any other way, add `ON DELETE CASCADE` to the sessions
-  table. `validateToken` rejects orphaned sessions (the join finds no user), but
-  their rows would stay until `invalidateExpiredSessions` removes them.
-- **Don't serialize `NyxError.cause` to clients.** It can contain
-  database internals (driver errors, query details).
-- **Validate session tokens server-side on every request** — the token is the
-  only credential; there is no client-side state to trust.
-- `session.inactivityTimeout`, `session.absoluteTimeout` and
-  `session.activityCheckInterval` must be greater than zero, and the check
-  interval must be smaller than the inactivity timeout, which must be smaller than
-  the absolute timeout.
-  Invalid configurations throw at construction time.
+[MIT](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)

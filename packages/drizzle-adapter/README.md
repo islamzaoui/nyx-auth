@@ -1,205 +1,285 @@
 # @nyx-auth/drizzle-adapter
 
-Drizzle ORM adapter for [@nyx-auth/core](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core).
+[![npm version](https://img.shields.io/npm/v/@nyx-auth/drizzle-adapter)](https://www.npmjs.com/package/@nyx-auth/drizzle-adapter)
+[![License](https://img.shields.io/npm/l/@nyx-auth/drizzle-adapter)](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
+
+[Drizzle ORM](https://orm.drizzle.team) adapter for [`@nyx-auth/core`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core). Supports SQLite, PostgreSQL and MySQL, and infers your session and user types from your tables.
+
+## Contents
+
+- [Installation](#installation)
+- [Define your tables](#define-your-tables)
+- [Create the adapter](#create-the-adapter)
+- [Table requirements](#table-requirements)
+- [Indexes](#indexes)
+- [Unique lookups](#unique-lookups)
+- [Database notes](#database-notes)
+- [Types](#types)
 
 ## Installation
 
 ```bash
-bun add @nyx-auth/drizzle-adapter @nyx-auth/core "drizzle-orm@1.0.0-rc.4"
+bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.6
+# or: npm install @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.6
 ```
 
 > [!IMPORTANT]
-> The adapter targets the drizzle-orm **v1** API, which is currently in release
-> candidate. Pin the exact `1.0.0-rc.x` version you install — RC releases can
-> change type signatures between patches. Do not use the v0.x line.
+> The adapter targets drizzle-orm **v1**, which is still a release candidate, and does not support v0.x. Pin the exact version above, as types can change between release candidates.
 
-## Usage
+## Define your tables
+
+You own the tables: add any columns you need next to the base ones. The additional ones below are examples. The file layout matches the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle).
 
 ### SQLite
 
 ```ts
-import { Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+// src/lib/db/schema.ts
+import { index, snakeCase } from "drizzle-orm/sqlite-core";
 
-const nyx = new Nyx({
-	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
-	session: {
-		mapSessionAttributes: (attributes) => ({
-			ipAddress: attributes.ipAddress,
-		}),
-	},
-	user: {
-		mapUserAttributes: (attributes) => ({
-			email: attributes.email,
-		}),
-	},
-});
-```
-
-### PostgreSQL
-
-```ts
-import { Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-
-const nyx = new Nyx({
-	adapter: DrizzleAdapter.postgres({ db, tables: { sessions, users } }),
-	session: {
-		mapSessionAttributes: (attributes) => ({
-			ipAddress: attributes.ipAddress,
-		}),
-	},
-	user: {
-		mapUserAttributes: (attributes) => ({
-			email: attributes.email,
-		}),
-	},
-});
-```
-
-### MySQL
-
-```ts
-import { Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
-
-const nyx = new Nyx({
-	adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users } }),
-	session: {
-		mapSessionAttributes: (attributes) => ({
-			ipAddress: attributes.ipAddress,
-		}),
-	},
-	user: {
-		mapUserAttributes: (attributes) => ({
-			email: attributes.email,
-		}),
-	},
-});
-```
-
-### Table names
-
-The session and user tables must be **two different tables**. Passing the same table
-for both is rejected at construction. They can share a name if they are in different
-schemas.
-
-### Driver support
-
-- **MySQL**: inserting sessions/users is done inside a transaction (to read the
-  row back, since MySQL has no `RETURNING`). This requires a
-  transaction-capable driver such as `mysql2` or PlanetScale; proxy-style
-  drivers without transaction support cannot insert.
-- **Delete result reporting** (`invalidate` / `invalidateAll` return values)
-  works with both mysql2-style tuple results and PlanetScale-style object
-  results.
-
-## Table schema
-
-Your session and user tables **must** include the following base columns. Additional custom attributes are optional.
-
-### Session table (SQLite example)
-
-```ts
-import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-
-export const sessions = sqliteTable("sessions", {
-	id: text("id").primaryKey(),
-	userId: text("user_id")
+export const users = snakeCase.table("users", (t) => ({
+	// Required fields for the user table
+	id: t.text().primaryKey(),
+	// Additional user attributes
+	email: t.text().notNull().unique(),
+	passwordHash: t.text().notNull(),
+	createdAt: t
+		.integer({ mode: "timestamp" })
 		.notNull()
-		.references(() => users.id, { onDelete: "cascade" }),
-	secretHash: blob("secret_hash", { mode: "buffer" }).notNull(),
-	createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-	lastVerifiedAt: integer("last_verified_at", { mode: "timestamp" }).notNull(),
-	// ... custom attributes
-});
-```
+		.$default(() => new Date()),
+	updatedAt: t
+		.integer({ mode: "timestamp" })
+		.notNull()
+		.$default(() => new Date())
+		.$onUpdate(() => new Date()),
+}));
 
-The `onDelete: "cascade"` reference is important: sessions whose user row was
-deleted without cascading can never validate (the join finds no user) and are
-not cleaned up until `nyx.session.invalidateExpiredSessions` removes them.
-`nyx.user.delete` doesn't depend on it, as it deletes the sessions first.
-
-SQLite only enforces foreign keys, including cascades, when they are enabled on
-the connection. Some drivers, such as `bun:sqlite`, leave them off, so enable them
-when connecting:
-
-```ts
-db.$client.run("PRAGMA foreign_keys = ON"); // bun:sqlite
-```
-
-### User table (SQLite example)
-
-```ts
-import { sqliteTable, text } from "drizzle-orm/sqlite-core";
-
-export const users = sqliteTable("users", {
-	id: text("id")
-		.primaryKey()
-		.$default(() => crypto.randomUUID()),
-	// ... custom attributes (email, passwordHash, etc.)
-});
-```
-
-### Unique columns
-
-`nyx.user.findUnique` and `nyx.user.raw.findUnique` accept the columns that are unique on their own: the primary key, and columns with `.unique()` or a single-column `unique()` constraint or `uniqueIndex()`. They are read from the table definition, so there is nothing to configure.
-
-Drizzle's types don't record which columns are unique, so every column is autocompleted and the others throw when called. Composite, partial and expression indexes (e.g. on `lower(email)`) don't count, as they allow several users with the same value.
-
-### Base columns reference
-
-| Session table    | Type                    |
-| ---------------- | ----------------------- |
-| `id`             | `text` (PK)             |
-| `userId`         | `text` (FK → user)      |
-| `secretHash`     | `blob` / `Uint8Array`   |
-| `createdAt`      | `timestamp` / `integer` |
-| `lastVerifiedAt` | `timestamp` / `integer` |
-
-| User table | Type        |
-| ---------- | ----------- |
-| `id`       | `text` (PK) |
-
-For PostgreSQL and MySQL, use the corresponding column types from `drizzle-orm/pg-core` and `drizzle-orm/mysql-core`.
-
-### Recommended indexes
-
-Index the session table's `userId` column — it is used to delete all of a user's sessions, so without an index `nyx.session.invalidateAll`, `nyx.user.delete` and cascading deletes scan the whole table. `validateToken` and `invalidate` look rows up by primary key and don't need it. MySQL (InnoDB) already creates this index for the foreign key:
-
-```ts
-import { index, sqliteTable } from "drizzle-orm/sqlite-core";
-
-sqliteTable(
+export const sessions = snakeCase.table(
 	"sessions",
-	{
-		// ...columns
-	},
+	(t) => ({
+		// Required fields for the session table
+		id: t.text().primaryKey(),
+		userId: t
+			.text()
+			.notNull()
+			.references(() => users.id, { onDelete: "cascade" }),
+		secretHash: t.blob({ mode: "buffer" }).notNull(),
+		createdAt: t.integer({ mode: "timestamp" }).notNull(),
+		lastVerifiedAt: t.integer({ mode: "timestamp" }).notNull(),
+		// Additional session attributes
+		ipAddress: t.text().notNull(),
+		userAgent: t.text().notNull(),
+	}),
 	(t) => [index("sessions_user_id_idx").on(t.userId), index("sessions_last_verified_at_idx").on(t.lastVerifiedAt)]
 );
 ```
 
-Also index the session table's `lastVerifiedAt` column if you use `nyx.session.invalidateExpiredSessions` — the sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans the whole table on every run. With `session.absoluteTimeout`, the sweep compares `createdAt`, so index that column too, or instead if `session.inactivityTimeout` is not set. Depending on the database, it can also lock more rows than it deletes.
+SQLite only enforces foreign keys when they are enabled on the connection, see [Database notes](#database-notes).
 
-## Type inference
-
-The adapter automatically infers your custom attribute types from the drizzle table definitions, so no manual type annotations are needed. Writes follow the table's insert type: nullable columns and columns with a default are optional, and generated columns can't be written.
-
-Tables whose base columns are missing, nullable or of the wrong type are rejected at compile time.
-
-## Table types
-
-The package exports table type helpers for each dialect:
+<details>
+<summary><strong>PostgreSQL</strong></summary>
 
 ```ts
-import type {
-	MySQLSessionTable,
-	MySQLUserTable,
-	PgSessionTable,
-	PgUserTable,
-	SQLiteSessionTable,
-	SQLiteUserTable,
-} from "@nyx-auth/drizzle-adapter";
+// src/lib/db/schema.ts
+import { bytea, index, snakeCase } from "drizzle-orm/pg-core";
+
+export const users = snakeCase.table("users", (t) => ({
+	// Required fields for the user table
+	id: t.text().primaryKey(),
+	// Additional user attributes
+	email: t.text().notNull().unique(),
+	passwordHash: t.text().notNull(),
+	createdAt: t
+		.timestamp({ withTimezone: true })
+		.notNull()
+		.$default(() => new Date()),
+	updatedAt: t
+		.timestamp({ withTimezone: true })
+		.notNull()
+		.$default(() => new Date())
+		.$onUpdate(() => new Date()),
+}));
+
+export const sessions = snakeCase.table(
+	"sessions",
+	(t) => ({
+		// Required fields for the session table
+		id: t.text().primaryKey(),
+		userId: t
+			.text()
+			.notNull()
+			.references(() => users.id, { onDelete: "cascade" }),
+		secretHash: bytea().notNull(),
+		createdAt: t.timestamp({ withTimezone: true }).notNull(),
+		lastVerifiedAt: t.timestamp({ withTimezone: true }).notNull(),
+		// Additional session attributes
+		ipAddress: t.text().notNull(),
+		userAgent: t.text().notNull(),
+	}),
+	(t) => [index("sessions_user_id_idx").on(t.userId), index("sessions_last_verified_at_idx").on(t.lastVerifiedAt)]
+);
 ```
 
-Use them to annotate table variables when you need to define reusable type utilities or constrain generic functions that operate on session/user tables.
+</details>
+
+<details>
+<summary><strong>MySQL</strong></summary>
+
+```ts
+// src/lib/db/schema.ts
+import { index, snakeCase } from "drizzle-orm/mysql-core";
+
+export const users = snakeCase.table("users", (t) => ({
+	// Required fields for the user table
+	id: t.varchar({ length: 255 }).primaryKey(),
+	// Additional user attributes
+	email: t.varchar({ length: 255 }).notNull().unique(),
+	passwordHash: t.text().notNull(),
+	createdAt: t
+		.timestamp({ fsp: 3 })
+		.notNull()
+		.$default(() => new Date()),
+	updatedAt: t
+		.timestamp({ fsp: 3 })
+		.notNull()
+		.$default(() => new Date())
+		.$onUpdate(() => new Date()),
+}));
+
+export const sessions = snakeCase.table(
+	"sessions",
+	(t) => ({
+		// Required fields for the session table
+		id: t.varchar({ length: 255 }).primaryKey(),
+		userId: t
+			.varchar({ length: 255 })
+			.notNull()
+			.references(() => users.id, { onDelete: "cascade" }),
+		secretHash: t.blob({ mode: "buffer" }).notNull(),
+		createdAt: t.timestamp({ fsp: 3 }).notNull(),
+		lastVerifiedAt: t.timestamp({ fsp: 3 }).notNull(),
+		// Additional session attributes
+		ipAddress: t.text().notNull(),
+		userAgent: t.text().notNull(),
+	}),
+	// InnoDB already indexes the userId foreign key
+	(t) => [index("sessions_last_verified_at_idx").on(t.lastVerifiedAt)]
+);
+```
+
+</details>
+
+## Create the adapter
+
+Connect to your database, e.g. with `bun:sqlite`:
+
+```ts
+// src/lib/db/index.ts
+import { drizzle } from "drizzle-orm/bun-sqlite";
+
+export const db = drizzle("app.db");
+
+// SQLite ignores foreign keys, including `onDelete`, unless enabled per connection
+db.$client.run("PRAGMA foreign_keys = ON");
+```
+
+Then pass it to the adapter with your tables:
+
+```ts
+// src/lib/nyx.ts
+import { Nyx } from "@nyx-auth/core";
+import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+
+import { db } from "./db";
+import { sessions, users } from "./db/schema";
+
+export const nyx = new Nyx({
+	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	session: {
+		mapSessionAttributes: (attributes) => ({
+			ipAddress: attributes.ipAddress,
+			userAgent: attributes.userAgent,
+		}),
+	},
+	user: {
+		// Never expose the password hash to the application layer
+		mapUserAttributes: (attributes) => ({
+			email: attributes.email,
+			createdAt: attributes.createdAt,
+			updatedAt: attributes.updatedAt,
+		}),
+	},
+});
+```
+
+Use the factory for your database. They all take the same arguments:
+
+| Database   | Factory                   |
+| ---------- | ------------------------- |
+| SQLite     | `DrizzleAdapter.sqlite`   |
+| PostgreSQL | `DrizzleAdapter.postgres` |
+| MySQL      | `DrizzleAdapter.mysql`    |
+
+See the [`@nyx-auth/core` README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#readme) for how to use the instance, or the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle) for a complete app.
+
+## Table requirements
+
+These columns are required, under these keys and all `NOT NULL`. Their names in the database are up to you. Tables that don't match are rejected at compile time.
+
+| Table    | Column           | Holds                                                   |
+| -------- | ---------------- | ------------------------------------------------------- |
+| sessions | `id`             | `string`, primary key                                   |
+| sessions | `userId`         | `string`, references the user's `id`                    |
+| sessions | `secretHash`     | `Uint8Array` or `Buffer`, in a binary column (not text) |
+| sessions | `createdAt`      | `Date`                                                  |
+| sessions | `lastVerifiedAt` | `Date`                                                  |
+| users    | `id`             | `string`, primary key                                   |
+
+- **Every other column is an attribute.** Nullable columns and those with a default are optional when inserting, and generated columns can't be written.
+- **Reference the user with `onDelete: "cascade"`.** `nyx.user.delete` deletes sessions itself, but users deleted any other way would leave theirs behind. Those can never validate, but stay until `nyx.session.invalidateExpiredSessions` removes them.
+- **Sessions and users must be different tables.** Passing the same one twice throws. They can share a name in different schemas.
+
+## Indexes
+
+`validateToken` and `invalidate` look sessions up by primary key. These operations scan the whole table without an index:
+
+| Session column   | Used by                                                      | Needed when                                           |
+| ---------------- | ------------------------------------------------------------ | ----------------------------------------------------- |
+| `userId`         | `session.invalidateAll`, `user.delete` and cascading deletes | Always. MySQL (InnoDB) creates it for the foreign key |
+| `lastVerifiedAt` | `session.invalidateExpiredSessions`                          | `inactivityTimeout` applies, as it does by default    |
+| `createdAt`      | `session.invalidateExpiredSessions`                          | `absoluteTimeout` is set                              |
+
+Depending on the database, cleaning up without an index can also lock more rows than it deletes.
+
+## Unique lookups
+
+`nyx.user.findUnique` and `nyx.user.raw.findUnique` accept the columns that are unique on their own, read from your table definition:
+
+- the primary key
+- columns with `.unique()`
+- columns with a single-column `unique()` constraint or `uniqueIndex()`
+
+Any other column throws a `NyxError` with the code `FIELD_NOT_UNIQUE`. That includes composite, partial and expression indexes (e.g. on `lower(email)`), which allow several users with the same value. Drizzle's types don't record which columns are unique, so this is only checked when called.
+
+## Database notes
+
+### SQLite
+
+Some drivers, such as `bun:sqlite`, leave foreign keys off, including cascades. Enable them when connecting, as shown in [Create the adapter](#create-the-adapter).
+
+### MySQL
+
+MySQL has no `RETURNING`, so inserted rows are read back in a transaction. This requires a driver that supports transactions, such as `mysql2` or PlanetScale. Proxy-style drivers without them can't insert.
+
+## Types
+
+Types for the tables each factory accepts, e.g. to constrain your own generic functions:
+
+| Database   | Sessions             | Users             |
+| ---------- | -------------------- | ----------------- |
+| SQLite     | `SQLiteSessionTable` | `SQLiteUserTable` |
+| PostgreSQL | `PgSessionTable`     | `PgUserTable`     |
+| MySQL      | `MySQLSessionTable`  | `MySQLUserTable`  |
+
+## License
+
+[MIT](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
