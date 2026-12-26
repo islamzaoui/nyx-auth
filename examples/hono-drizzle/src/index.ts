@@ -1,157 +1,96 @@
-import { type Context, Hono } from "hono";
-import { getConnInfo } from "hono/bun";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { nyx } from "./nyx";
-import { findUserByEmail } from "./user";
+import { getConnInfo } from "@hono/bun";
+import { NyxError } from "@nyx-auth/core";
+import type { Context } from "hono";
+import { Hono } from "hono";
+import { csrf } from "hono/csrf";
+import { HTTPException } from "hono/http-exception";
 
-const SESSION_COOKIE = "session";
-const MAX_PASSWORD_LENGTH = 72;
+import { nyx } from "@/lib/nyx";
+import { hashPassword, verifyPassword } from "@/lib/password";
+import { loginSchema, registerSchema } from "@/lib/schema";
+import { deleteSessionCookie, getSessionCookie, setSessionCookie } from "@/lib/session-cookie";
+import { auth } from "@/middlewares/auth";
+import { signInRateLimit, signUpRateLimit } from "@/middlewares/rate-limit";
+import { requireAuth } from "@/middlewares/require-auth";
+import { validator } from "@/middlewares/validator";
 
-// Derived at startup so the dummy always uses the same argon2id parameters as
-// real hashing, keeping the login timing path equal for unknown emails.
-const DUMMY_PASSWORD_HASH = await Bun.password.hash(crypto.randomUUID());
+// Verified against when the email is unknown, so the response time of sign-in
+// doesn't make it obvious. Sign-up still tells whether an email is taken.
+const DUMMY_PASSWORD_HASH = await hashPassword(crypto.randomUUID());
 
-// getConnInfo relies on a live Bun server via `c.env.server`, which is absent
-// when requests go through `app.request` (e.g. hono's `testClient`).
-function requestIpAddress(c: Context): string {
-	const env = c.env;
-	if (!env || !("server" in env)) {
-		return "unknown";
-	}
-	return getConnInfo(c).remote.address ?? "unknown";
+const INTERNAL_ERROR = { code: "INTERNAL_ERROR", message: "Something went wrong" } as const;
+
+async function createSession(c: Context, userId: string) {
+	const result = await nyx.session.create(userId, {
+		ipAddress: getConnInfo(c).remote.address ?? "unknown",
+		userAgent: c.req.header("user-agent") ?? "unknown",
+	});
+
+	setSessionCookie(c, result.token);
+	return result.value;
 }
 
 const app = new Hono()
-	.get("/", (c) => {
-		return c.text("Hello Hono!");
-	})
-	.post("/register", async (c) => {
-		const body = await c.req.json<{ name?: string; email?: string; password?: string }>();
-		const name = body.name?.trim() || undefined;
-		const email = body.email?.trim().toLowerCase();
-		const password = body.password;
+	// Skips JSON requests, which browsers don't send to other origins without
+	// permission through CORS. `SameSite` alone would allow the app's subdomains.
+	.use(csrf())
+	.post("/auth/sign-up", validator("json", registerSchema), signUpRateLimit, async (c) => {
+		const { email, password } = c.req.valid("json");
+		const emailTaken = { code: "EMAIL_TAKEN", message: "An account with this email already exists" } as const;
 
-		if (!email || !password) {
-			return c.json({ error: "email and password are required" }, 400);
-		}
-		if (!email.includes("@")) {
-			return c.json({ error: "invalid email" }, 400);
-		}
-		if (password.length < 8) {
-			return c.json({ error: "password must be at least 8 characters" }, 400);
-		}
-		if (password.length > MAX_PASSWORD_LENGTH) {
-			return c.json({ error: "password must be at most 72 characters" }, 400);
+		if (await nyx.user.findUnique("email", email)) {
+			return c.json(emailTaken, 409);
 		}
 
-		const existing = await findUserByEmail(email);
-		if (existing) {
-			return c.json({ error: "an account with this email already exists" }, 409);
-		}
+		const passwordHash = await hashPassword(password);
+		try {
+			const user = await nyx.user.create({ email, passwordHash });
+			const session = await createSession(c, user.id);
 
-		const passwordHash = await Bun.password.hash(password);
-
-		const userResult = await nyx.user.create({ name, email, passwordHash, createdAt: new Date().toISOString() });
-		if (userResult instanceof Error) {
-			console.error("Failed to create user:", userResult);
-			return c.json({ error: "failed to create user" }, 500);
-		}
-
-		const result = await nyx.session.create(userResult.id, {
-			ipAddress: requestIpAddress(c),
-			userAgent: c.req.header("user-agent") ?? "unknown",
-		});
-		if (result instanceof Error) {
-			console.error("Failed to create session:", result);
-			return c.json({ error: "failed to create session" }, 500);
-		}
-
-		setCookie(c, SESSION_COOKIE, result.token, {
-			httpOnly: true,
-			secure: true,
-			sameSite: "Lax",
-			path: "/",
-		});
-
-		return c.json({ message: "registered successfully", user: userResult, session: result.value }, 200);
-	})
-	.post("/login", async (c) => {
-		const body = await c.req.json<{ email?: string; password?: string }>();
-		const email = body.email?.trim().toLowerCase();
-		const password = body.password;
-
-		if (!email || !password) {
-			return c.json({ error: "email and password are required" }, 400);
-		}
-		if (password.length > MAX_PASSWORD_LENGTH) {
-			return c.json({ error: "password must be at most 72 characters" }, 400);
-		}
-
-		const user = await findUserByEmail(email);
-
-		const validPassword = await Bun.password.verify(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
-		if (!user || !validPassword) {
-			return c.json({ error: "invalid email or password" }, 401);
-		}
-
-		const result = await nyx.session.create(user.id, {
-			ipAddress: requestIpAddress(c),
-			userAgent: c.req.header("user-agent") ?? "unknown",
-		});
-		if (result instanceof Error) {
-			console.error("Failed to create session:", result);
-			return c.json({ error: "failed to create session" }, 500);
-		}
-
-		setCookie(c, SESSION_COOKIE, result.token, {
-			httpOnly: true,
-			secure: true,
-			sameSite: "Lax",
-			path: "/",
-		});
-
-		// Fetch the public shape (password hash stripped) for the response
-		const publicUser = await nyx.user.get(user.id);
-		if (publicUser instanceof Error) {
-			console.error("Failed to fetch user:", publicUser);
-			return c.json({ error: "failed to fetch user" }, 500);
-		}
-
-		return c.json({ message: "logged in successfully", user: publicUser, session: result.value }, 200);
-	})
-	.post("/logout", async (c) => {
-		const token = getCookie(c, SESSION_COOKIE);
-		if (token) {
-			const result = await nyx.session.validateToken(token);
-			if (result && !(result instanceof Error)) {
-				const deleted = await nyx.session.invalidate(result.session.id);
-				if (!deleted) {
-					console.warn("Session was already gone:", result.session.id);
-				}
+			return c.json({ session }, 201);
+		} catch (error) {
+			// A concurrent sign-up took the email after the check above
+			if (NyxError.is("USER_ALREADY_EXISTS", error)) {
+				return c.json(emailTaken, 409);
 			}
+			throw error;
 		}
-		deleteCookie(c, SESSION_COOKIE, { path: "/" });
-		return c.json({ message: "logged out" });
 	})
-	.get("/me", async (c) => {
-		const token = getCookie(c, SESSION_COOKIE);
-		if (!token) {
-			return c.json({ error: "not authenticated" }, 401);
+	.post("/auth/sign-in", validator("json", loginSchema), signInRateLimit, async (c) => {
+		const { email, password } = c.req.valid("json");
+
+		// `raw` includes the password hash, which must not leave this handler
+		const account = await nyx.user.raw.findUnique("email", email);
+		const validPassword = await verifyPassword(password, account?.passwordHash ?? DUMMY_PASSWORD_HASH);
+		if (!account || !validPassword) {
+			return c.json({ code: "INVALID_CREDENTIALS", message: "Invalid email or password" }, 401);
 		}
 
-		const result = await nyx.session.validateToken(token);
-		if (result instanceof Error) {
-			console.error("Failed to validate session:", result);
-			return c.json({ error: "something went wrong" }, 500);
-		}
-		if (!result) {
-			deleteCookie(c, SESSION_COOKIE, { path: "/" });
-			return c.json({ error: "not authenticated" }, 401);
+		const session = await createSession(c, account.id);
+
+		return c.json({ session }, 200);
+	})
+	.post("/auth/sign-out", async (c) => {
+		// Not through `auth`, which would renew the cookie deleted here
+		const token = getSessionCookie(c);
+		const session = token ? await nyx.session.validateToken(token) : null;
+		if (session) {
+			await nyx.session.invalidate(session.id);
 		}
 
-		const { session, user } = result;
+		deleteSessionCookie(c);
+		return c.body(null, 204);
+	})
+	.get("/auth/session", auth, requireAuth, (c) => c.json({ session: c.var.session }, 200));
 
-		return c.json({ message: "user info retrieved successfully", user, session });
-	});
+app.onError((error, c) => {
+	// Thrown by Hono itself, e.g. a 400 for a malformed JSON body
+	if (error instanceof HTTPException) {
+		return error.getResponse();
+	}
+
+	console.error(error);
+	return c.json(INTERNAL_ERROR, 500);
+});
 
 export default app;

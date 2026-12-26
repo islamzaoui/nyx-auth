@@ -31,13 +31,24 @@
  *
  * // Create a session and validate it later
  * const created = await nyx.session.create(userId, { ipAddress: "127.0.0.1" });
- * if (created instanceof Error) {
- * 	// handle UnexpectedError
- * }
- * const result = await nyx.session.validateToken(created.token);
+ * const session = await nyx.session.validateToken(created.token);
+ * session?.user.id;
  * ```
  */
-export { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "./adapter";
-export { Nyx, type NyxOptions } from "./core";
-export { UnexpectedError } from "./errors";
+export type { Adapter } from "./adapter/adapter";
+export { AdapterError, type AdapterErrorCode } from "./adapter/error";
+export type {
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
+} from "./adapter/models";
+export { NyxError, type NyxErrorCode } from "./errors";
+export type { Logger } from "./logger";
+export { Nyx, type NyxOptions } from "./nyx";
 export { TimeSpan } from "./time-span";
+export type { InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";
+export type { RawUserAPI } from "./user/raw-user-api";

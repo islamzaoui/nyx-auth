@@ -1,119 +1,25 @@
-import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type DatabaseUser } from "@nyx-auth/core";
-import { eq, getTableName, lte } from "drizzle-orm";
+import type {
+	Adapter,
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
+} from "@nyx-auth/core";
+import type { Column, ColumnBaseConfig } from "drizzle-orm";
+import { eq, lte, or } from "drizzle-orm";
 import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
-import { isSecretHash, stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
+import { getTableConfig } from "drizzle-orm/sqlite-core";
+import { stripSessionReservedAttributes, stripUserReservedAttributes } from "../utils/attributes";
+import { toAdapterError } from "../utils/errors";
+import type { SessionColumns, UserColumns } from "../utils/rows";
+import { mapJoinedRow, mapRowToSession, mapRowToUser } from "../utils/rows";
+import { getUniqueColumn, uniqueColumns } from "../utils/unique";
 
-type AttributeColumn<T> = SQLiteColumn<{
-	dataType: any;
-	notNull: boolean;
-	hasDefault: boolean;
-	data: T;
-	driverParam: any;
-	name: any;
-	tableName: any;
-	enumValues: any;
-	isPrimaryKey: boolean;
-	isAutoincrement: boolean;
-	hasRuntimeDefault: boolean;
-	generated: any;
-	identity: any;
-}>;
-
-type BaseColumns = {
-	id: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	userId: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	secretHash: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Uint8Array;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	createdAt: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Date;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-	lastVerifiedAt: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: Date;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-};
-
-type UserBaseColumns = {
-	id: SQLiteColumn<{
-		dataType: any;
-		notNull: true;
-		hasDefault: boolean;
-		data: string;
-		driverParam: any;
-		name: any;
-		tableName: any;
-		enumValues: any;
-		isPrimaryKey: any;
-		isAutoincrement: any;
-		hasRuntimeDefault: any;
-		generated: any;
-		identity: any;
-	}>;
-};
+/** A `NOT NULL` column holding `Data`. */
+type RequiredColumn<Data> = SQLiteColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }>;
 
 /**
  * A SQLite session table definition.
@@ -121,12 +27,11 @@ type UserBaseColumns = {
  * Requires base columns `id`, `userId`, `secretHash`, `createdAt` and
  * `lastVerifiedAt`; any additional columns are treated as session
  * attributes.
- *
- * @typeParam A - The session attribute columns, inferred from your table.
  */
-export type SQLiteSessionTable<A extends Record<string, any> = Record<never, never>> = SQLiteTableWithColumns<{
+export type SQLiteSessionTable = SQLiteTableWithColumns<{
 	dialect: "sqlite";
-	columns: BaseColumns & { [K in keyof A as K extends keyof BaseColumns ? never : K]: AttributeColumn<A[K]> };
+	isAlias: boolean;
+	columns: { [Key in keyof SessionColumns]: RequiredColumn<SessionColumns[Key]> };
 	schema: any;
 	name: any;
 }>;
@@ -136,12 +41,11 @@ export type SQLiteSessionTable<A extends Record<string, any> = Record<never, nev
  *
  * Requires a base `id` column; any additional columns are treated as user
  * attributes.
- *
- * @typeParam A - The user attribute columns, inferred from your table.
  */
-export type SQLiteUserTable<A extends Record<string, any> = Record<never, never>> = SQLiteTableWithColumns<{
+export type SQLiteUserTable = SQLiteTableWithColumns<{
 	dialect: "sqlite";
-	columns: UserBaseColumns & { [K in keyof A as K extends keyof UserBaseColumns ? never : K]: AttributeColumn<A[K]> };
+	isAlias: boolean;
+	columns: { [Key in keyof UserColumns]: RequiredColumn<UserColumns[Key]> };
 	schema: any;
 	name: any;
 }>;
@@ -158,6 +62,7 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 	private db: SQLiteAsyncDatabase<any, any, any>;
 	private sessionTable: SQLiteSessionTable;
 	private userTable: SQLiteUserTable;
+	private uniqueUserColumns: Map<string, Column> | undefined;
 
 	constructor(db: SQLiteAsyncDatabase<any, any, any>, sessionTable: SQLiteSessionTable, userTable: SQLiteUserTable) {
 		this.db = db;
@@ -165,165 +70,162 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 		this.userTable = userTable;
 	}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]> | AdapterError> {
-		return Promise.resolve(
-			this.db
-				.insert(this.sessionTable)
-				.values({
-					id: session.id,
-					userId: session.userId,
-					secretHash: session.secretHash,
-					createdAt: session.createdAt,
-					lastVerifiedAt: session.lastVerifiedAt,
-					...stripSessionReservedAttributes(session.attributes),
-				})
-				.returning()
-				.all()
-		)
-			.then(([row]) =>
-				row
-					? mapRowToSession<A["select"]>(row)
-					: new AdapterError({ operation: "insertSession", cause: new Error("Failed to retrieve inserted session") })
+	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
+		return Promise.resolve()
+			.then(() =>
+				this.db
+					.insert(this.sessionTable)
+					.values({
+						id: session.id,
+						userId: session.userId,
+						secretHash: session.secretHash,
+						createdAt: session.createdAt,
+						lastVerifiedAt: session.lastVerifiedAt,
+						...stripSessionReservedAttributes(session.attributes),
+					})
+					.returning()
+					.all()
 			)
-			.catch((cause) => new AdapterError({ operation: "insertSession", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted session");
+				return mapRowToSession<A["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "insertSession", cause);
+			});
 	}
 
-	async updateSessionbyId(
-		sessionId: string,
-		session: Partial<Omit<DatabaseSession<Partial<A["select"]>>, "id" | "userId">>
-	): Promise<undefined | AdapterError> {
-		const values: Record<string, unknown> = {
-			...stripSessionReservedAttributes(session.attributes),
-		};
-		if (session.secretHash !== undefined) values.secretHash = session.secretHash;
-		if (session.createdAt !== undefined) values.createdAt = session.createdAt;
+	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<A["insert"]>): Promise<void> {
+		const values = stripSessionReservedAttributes(session.attributes);
 		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
 
-		if (Object.keys(values).length === 0) return undefined;
+		if (Object.keys(values).length === 0) return;
 
-		return Promise.resolve(this.db.update(this.sessionTable).set(values).where(eq(this.sessionTable.id, sessionId)).run())
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateSessionbyId", cause }));
+		return Promise.resolve()
+			.then(() => this.db.update(this.sessionTable).set(values).where(eq(this.sessionTable.id, sessionId)).run())
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "updateSessionbyId", cause);
+			});
 	}
 
-	async deleteSessionById(sessionId: string): Promise<boolean | AdapterError> {
-		return Promise.resolve(this.db.delete(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).returning({ id: this.sessionTable.id }).all())
+	async deleteSessionById(sessionId: string): Promise<boolean> {
+		return Promise.resolve()
+			.then(() => this.db.delete(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).returning({ id: this.sessionTable.id }).all())
 			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "deleteSessionById", cause);
+			});
 	}
 
-	async deleteSessionsByUserId(userId: string): Promise<boolean | AdapterError> {
-		return Promise.resolve(
-			this.db.delete(this.sessionTable).where(eq(this.sessionTable.userId, userId)).returning({ id: this.sessionTable.id }).all()
-		)
+	async deleteSessionsByUserId(userId: string): Promise<boolean> {
+		return Promise.resolve()
+			.then(() => this.db.delete(this.sessionTable).where(eq(this.sessionTable.userId, userId)).returning({ id: this.sessionTable.id }).all())
 			.then((deleted) => deleted.length > 0)
-			.catch((cause) => new AdapterError({ operation: "deleteSessionsByUserId", cause }));
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "deleteSessionsByUserId", cause);
+			});
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number | AdapterError> {
-		return Promise.resolve(
-			this.db.delete(this.sessionTable).where(lte(this.sessionTable.lastVerifiedAt, olderThan)).returning({ id: this.sessionTable.id }).all()
-		)
+	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
+		const expired = or(
+			cutoffs.lastVerifiedAt && lte(this.sessionTable.lastVerifiedAt, cutoffs.lastVerifiedAt),
+			cutoffs.createdAt && lte(this.sessionTable.createdAt, cutoffs.createdAt)
+		);
+		// Without a condition, the query would delete every session
+		if (!expired) return 0;
+
+		return Promise.resolve()
+			.then(() => this.db.delete(this.sessionTable).where(expired).returning({ id: this.sessionTable.id }).all())
 			.then((deleted) => deleted.length)
-			.catch((cause) => new AdapterError({ operation: "deleteExpiredSessions", cause }));
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "deleteExpiredSessions", cause);
+			});
 	}
 
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]> | AdapterError> {
-		return Promise.resolve(
-			this.db
-				.insert(this.userTable)
-				.values({
-					id: user.id,
-					...stripUserReservedAttributes(user.attributes),
-				})
-				.returning()
-				.all()
-		)
-			.then(([row]) =>
-				row ? mapRowToUser<UA["select"]>(row) : new AdapterError({ operation: "insertUser", cause: new Error("Failed to retrieve inserted user") })
+	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
+		return Promise.resolve()
+			.then(() =>
+				this.db
+					.insert(this.userTable)
+					.values({
+						id: user.id,
+						...stripUserReservedAttributes(user.attributes),
+					})
+					.returning()
+					.all()
 			)
-			.catch((cause) => new AdapterError({ operation: "insertUser", cause }));
+			.then(([row]) => {
+				if (!row) throw new Error("Failed to retrieve inserted user");
+				return mapRowToUser<UA["select"]>(row);
+			})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "insertUser", cause);
+			});
 	}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null | AdapterError> {
-		return Promise.resolve(this.db.select().from(this.userTable).where(eq(this.userTable.id, userId)).get())
+	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
+		return Promise.resolve()
+			.then(() => this.db.select().from(this.userTable).where(eq(this.userTable.id, userId)).get())
 			.then((row) => {
 				if (!row) return null;
 				return mapRowToUser<UA["select"]>(row);
 			})
-			.catch((cause) => new AdapterError({ operation: "findUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "findUserById", cause);
+			});
 	}
 
-	async updateUserbyId(userId: string, user: Partial<Omit<DatabaseUser<Partial<UA["select"]>>, "id">>): Promise<undefined | AdapterError> {
-		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return undefined;
+	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
+		// Read on first use, as the config may reference tables that are not defined yet at construction
+		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
+		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
 
-		return Promise.resolve(this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run())
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "updateUserbyId", cause }));
-	}
-
-	async deleteUserById(userId: string): Promise<undefined | AdapterError> {
-		return Promise.resolve(this.db.delete(this.userTable).where(eq(this.userTable.id, userId)).run())
-			.then(() => undefined)
-			.catch((cause) => new AdapterError({ operation: "deleteUserById", cause }));
-	}
-
-	async findSessionWithUserById(
-		sessionId: string
-	): Promise<{ session: DatabaseSession<A["select"]>; user: DatabaseUser<UA["select"]> } | null | AdapterError> {
-		return Promise.resolve(
-			this.db
-				.select()
-				.from(this.sessionTable)
-				.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
-				.where(eq(this.sessionTable.id, sessionId))
-				.get()
-		)
+		return Promise.resolve()
+			.then(() => this.db.select().from(this.userTable).where(eq(column, value)).get())
 			.then((row) => {
-				const result = row as Record<string, Record<string, unknown>> | undefined;
-				if (!result) return null;
-
-				const sessionTableName = getTableName(this.sessionTable);
-				const userTableName = getTableName(this.userTable);
-
-				const sessionRow = result[sessionTableName];
-				const userRow = result[userTableName];
-				if (!sessionRow || !userRow) return null;
-
-				// Fail closed: a misconfigured (non-binary) secretHash column can
-				// never match a real secret, so treat the session as invalid. This
-				// keeps "existing session with bad hash" indistinguishable from
-				// "session not found", which an error path would otherwise expose.
-				if (!isSecretHash(sessionRow.secretHash)) {
-					return null;
-				}
-
-				const dbSession = mapRowToSession<A["select"]>(sessionRow);
-				const dbUser = mapRowToUser<UA["select"]>(userRow);
-
-				return { session: dbSession, user: dbUser };
+				if (!row) return null;
+				return mapRowToUser<UA["select"]>(row);
 			})
-			.catch((cause) => new AdapterError({ operation: "findSessionWithUserById", cause }));
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "findUserByUnique", cause);
+			});
 	}
-}
 
-function mapRowToSession<A extends Record<string, any>>(row: Record<string, any>): DatabaseSession<A> {
-	const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row;
-	return {
-		id,
-		userId,
-		secretHash,
-		createdAt,
-		lastVerifiedAt,
-		attributes: attributes as A,
-	};
-}
+	async updateUserbyId(userId: string, user: DatabaseUserUpdate<UA["insert"]>): Promise<void> {
+		const values = stripUserReservedAttributes(user.attributes);
+		if (Object.keys(values).length === 0) return;
 
-function mapRowToUser<A extends Record<string, any>>(row: Record<string, any>): DatabaseUser<A> {
-	const { id, ...attributes } = row;
-	return {
-		id,
-		attributes: attributes as A,
-	};
+		return Promise.resolve()
+			.then(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run())
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "updateUserbyId", cause);
+			});
+	}
+
+	async deleteUserById(userId: string): Promise<void> {
+		return Promise.resolve()
+			.then(() => this.db.delete(this.userTable).where(eq(this.userTable.id, userId)).run())
+			.then(() => {})
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "deleteUserById", cause);
+			});
+	}
+
+	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<A["select"], UA["select"]> | null> {
+		return Promise.resolve()
+			.then(() =>
+				this.db
+					.select({ session: this.sessionTable, user: this.userTable })
+					.from(this.sessionTable)
+					.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
+					.where(eq(this.sessionTable.id, sessionId))
+					.get()
+			)
+			.then((row) => (row ? mapJoinedRow<A["select"], UA["select"]>(row) : null))
+			.catch((cause) => {
+				throw toAdapterError("sqlite", "findSessionWithUserById", cause);
+			});
+	}
 }

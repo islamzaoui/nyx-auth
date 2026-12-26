@@ -7,27 +7,27 @@ const USER_RESERVED_KEYS = new Set(["id"]);
 // (and persists as SQL NULL), while `undefined` is a no-op.
 
 export function stripSessionReservedAttributes<A extends object>(attributes: A): A {
-	const result = { ...attributes } as Record<string, unknown>;
+	const result = { ...attributes };
 	for (const key of SESSION_RESERVED_KEYS) {
-		delete result[key];
+		Reflect.deleteProperty(result, key);
 	}
 	dropUndefinedValues(result);
-	return result as A;
+	return result;
 }
 
 export function stripUserReservedAttributes<A extends object>(attributes: A): A {
-	const result = { ...attributes } as Record<string, unknown>;
+	const result = { ...attributes };
 	for (const key of USER_RESERVED_KEYS) {
-		delete result[key];
+		Reflect.deleteProperty(result, key);
 	}
 	dropUndefinedValues(result);
-	return result as A;
+	return result;
 }
 
-function dropUndefinedValues(values: Record<string, unknown>): void {
-	for (const [key, value] of Object.entries(values)) {
-		if (value === undefined) {
-			delete values[key];
+function dropUndefinedValues(values: object): void {
+	for (const key of Object.keys(values)) {
+		if (Reflect.get(values, key) === undefined) {
+			Reflect.deleteProperty(values, key);
 		}
 	}
 }

@@ -1,12 +1,26 @@
 {
 	"name": "@nyx-auth/core",
-	"description": "The core library for nyx-auth. Provides the essential session management functionality",
 	"version": "0.2.0",
-	"type": "module",
+	"description": "The core library for nyx-auth. Provides the essential session management functionality",
+	"keywords": [
+		"auth",
+		"authentication",
+		"nyx",
+		"nyx-auth"
+	],
+	"license": "MIT",
+	"author": "islamzaoui",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/islamzaoui/nyx-auth",
+		"directory": "packages/core"
+	},
 	"files": [
 		"dist",
 		"CHANGELOG.md"
 	],
+	"type": "module",
+	"sideEffects": false,
 	"module": "./dist/index.js",
 	"types": "./dist/index.d.ts",
 	"exports": {
@@ -18,29 +32,18 @@
 		},
 		"./package.json": "./package.json"
 	},
-	"author": "islamzaoui",
-	"license": "MIT",
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/islamzaoui/nyx-auth",
-		"directory": "packages/core"
-	},
-	"keywords": [
-		"nyx",
-		"nyx-auth",
-		"authentication",
-		"auth"
-	],
 	"scripts": {
 		"dev": "bunup --watch",
 		"build": "bunup",
-		"typecheck": "tsc --noEmit"
+		"test": "bun test",
+		"typecheck": "bun check"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:",
-		"bunup": "catalog:"
+		"bunup": "catalog:",
+		"typescript": "catalog:"
 	},
 	"peerDependencies": {
-		"typescript": "catalog:"
+		"typescript": "^5 || ^6 || ^7"
 	}
 }

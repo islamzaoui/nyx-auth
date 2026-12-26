@@ -11,6 +11,10 @@
 			"inputs": ["src/**/*.ts"],
 			"outputs": ["dist/**"]
 		},
+		"test": {
+			"dependsOn": ["^build"],
+			"env": ["CI", "TEST_MYSQL_URL"]
+		},
 		"typecheck": {
 			"dependsOn": ["^typecheck", "build"],
 			"inputs": ["**/*.ts"]

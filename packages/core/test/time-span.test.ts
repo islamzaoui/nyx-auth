@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+
 import { TimeSpan } from "../src";
 
 describe("TimeSpan", () => {

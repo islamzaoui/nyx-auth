@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  # Only main, since pull requests already run on every push to their branch
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        # Over TCP, since the temporary server used for initialization only listens on the socket
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check formatting and lint
+        run: bun lint
+
+      - name: Run typecheck
+        run: bun typecheck
+
+      - name: Run tests
+        run: bun test
+        env:
+          TEST_MYSQL_URL: mysql://root:root@127.0.0.1:3306

@@ -1,6 +1,7 @@
 {
 	"extends": "../../shared/tsconfig/tsconfig.base.json",
 	"compilerOptions": {
+		"tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
 		"types": ["bun"],
 		"isolatedDeclarations": false
 	},

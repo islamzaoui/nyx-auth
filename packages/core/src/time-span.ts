@@ -1,4 +1,4 @@
-import type { NyxOptions } from "./core";
+import type { NyxOptions } from "./nyx";
 
 /**
  * The unit of a {@link TimeSpan}.
@@ -18,7 +18,7 @@ const UNIT_TO_MS: Record<TimeSpanUnit, number> = {
  * A length of time expressed as a numeric value and a unit.
  *
  * Used to configure timeouts such as `session.inactivityTimeout` and
- * `session.activityCheckInterval` on {@link NyxOptions}.
+ * `session.absoluteTimeout` on {@link NyxOptions}.
  *
  * ### Example
  *

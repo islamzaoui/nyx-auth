@@ -1,10 +1,12 @@
 # Project Configuration
 
 - **Language**: TypeScript
-- **Package Manager**: Bun v1.3.13
+- **Package Manager**: Bun v1.5.0
 - **Monorepo Tool**: Turborepo
 - **Versioning**: Tegami
-- **Linting**: Biome
+- **Type Checking**: `bun check` (`bun typecheck` runs it in every package)
+- **Testing**: `bun test` from the root runs every workspace. The packages import each other's build output, so run `bun run build` first after changing one. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306`) is set
+- **Linting & Formatting**: Biome (`bun lint` checks, `bun lint:fix` fixes and formats)
 
 ---
 
@@ -14,71 +16,79 @@ This repo uses [Tegami](https://tegami.fuma-nama.dev/llms.txt) for versioning. Y
 
 Run `bun tegami` to create one (or write manually). Files go under `.tegami/` as `YYYY-MM-DD-{hash}.md`. See the [changelog format docs](https://tegami.fuma-nama.dev/changelog.md) for full details.
 
-### Avoid duplicated entries
+### When to write it
 
-Never list multiple packages in one file:
+**Leave the changelog for the last commit of the pull request.** The entry sums up the whole PR, so it can only be written once all the changes are done. Don't create or update files under `.tegami/` alongside individual changes or commits: wait until the user says the PR is ready or asks for the changelog, then write it from the full diff against `main` and commit it on its own.
 
-```md
----
-packages: ["npm:@nyx-auth/core", "npm:@nyx-auth/drizzle-adapter"]
----
-```
+### Entry style
 
-This duplicates the same entry text into both changelogs. Instead, if a change spans multiple packages, write **separate files**, each describing that package's own side of the change:
+Changelogs render as one bullet per change, grouped under `### Major Changes`, `### Minor Changes` and `### Patch Changes`, each linked to its PR. The renderer lives in `scripts/changelog.ts` and is used for each package's `CHANGELOG.md`, the GitHub release notes and the release PR.
 
-```md
+**One pull request, one line.** Sum up the whole PR in a single heading:
+
+```text
 ---
 packages:
   "npm:@nyx-auth/core": minor
 ---
 
-## Add `updateSessionAttributes` method
-
-- Added `updateSessionAttributes(sessionId, attributes)` to `Nyx`
+## feat: add `nyx.session.updateAttributes` to update session attributes
 ```
 
-```md
+The heading's depth picks the group (and the bump, if frontmatter doesn't set one). Keep the frontmatter bump equal to the heading's level:
+
+| Heading | Group / bump  |
+| ------- | ------------- |
+| `#`     | Major Changes |
+| `##`    | Minor Changes |
+| `###`   | Patch Changes |
+
+Write the heading as `type: description`: a lowercase prefix, then a short imperative or present-tense sentence, on one line.
+
+| Prefix      | Use for                                    |
+| ----------- | ------------------------------------------ |
+| `breaking:` | a change users have to adapt to            |
+| `feat:`     | a new feature                              |
+| `fix:`      | a bug fix                                  |
+| `perf:`     | a performance improvement                  |
+| `chore:`    | internal or build changes users may notice |
+| `docs:`     | documentation                              |
+
+The packages are still `0.x`, so breaking changes are minor bumps: write them as `## breaking: ...`, not `#`. Breaking entries are listed first within their group.
+
+**Optional description.** Most entries need only the heading. When users need more than that, such as how to migrate from a breaking change, add a short description under it. It is rendered indented beneath the bullet, and can contain paragraphs, lists and code blocks, but no headings, since each heading becomes its own entry:
+
+```text
+---
+packages:
+  "npm:@nyx-auth/core": minor
+---
+
+## breaking: rename `nyx.session.invalidateAll` to `nyx.session.invalidateByUser`
+
+Replace every `invalidateAll(userId)` call with `invalidateByUser(userId)`. The arguments and return value are unchanged.
+```
+
+Don't add PR or commit links yourself. The renderer appends them from the commit that added the file.
+
+### PRs that change several packages
+
+Never list multiple packages in one file: it duplicates the same text into both changelogs. Write **one file per changed package** instead, each with a single heading describing that package's own side of the change:
+
+```text
 ---
 packages:
   "npm:@nyx-auth/drizzle-adapter": minor
 ---
 
-## Support partial attribute updates
-
-- Updated `updateSessionbyId` to merge partial attributes for the new core API
+## feat: support partial session attribute updates
 ```
 
-Use the Package ID form (`"npm:@nyx-auth/core"`) — avoid plain names or `group:` refs, since both can pull in more than one package and reintroduce the duplication problem.
-
-### Bump type via heading
-
-| Heading | Bump |
-|---|---|
-| `#` | major |
-| `##` | minor |
-| `###` | patch |
-
-### Entry style
-
-`##`/`###` heading + past-tense bullet list:
-
-```md
----
-packages:
-  "npm:@nyx-auth/core": minor
----
-
-## Namespaced API & user management
-
-- Reorganized core into namespaced `nyx.session.*` and `nyx.user.*` APIs
-- Added `updateSessionAttributes(sessionId, attributes)` method
-- Fixed `UnexpectedError` constructor to accept cause directly
-```
-
-Verbs: `Added` (feature), `Fixed` (bug), `Reorganized`/`Renamed` (refactor), `Removed`, `Updated` (docs).
+Use the Package ID form (`"npm:@nyx-auth/core"`), not plain names or `group:` refs, since both can pull in more than one package.
 
 ### Rules
 
-- Frontmatter `packages` lists exactly **one** package — never multiple
-- At least one heading in the body
-- Never edit `.tegami/publish-lock.yaml` or package `CHANGELOG.md` files directly
+- Frontmatter `packages` lists exactly **one** package
+- At most one changelog file per package in a PR
+- Exactly one heading in the body: a single-line `type: description`, optionally followed by a short description
+- Never edit `.tegami/publish-lock.yaml`, package `CHANGELOG.md` files or package versions directly
