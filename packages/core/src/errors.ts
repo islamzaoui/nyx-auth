@@ -1,5 +1,5 @@
-import type { AdapterErrorCode } from "./adapter";
-import { AdapterError } from "./adapter";
+import type { AdapterErrorCode } from "./adapter/error";
+import { AdapterError } from "./adapter/error";
 
 /**
  * The reason a {@link NyxError} was thrown.

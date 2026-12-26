@@ -12,11 +12,11 @@ import type { Column, ColumnBaseConfig } from "drizzle-orm";
 import { eq, lte, or } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import { getTableConfig } from "drizzle-orm/mysql-core";
-import { toAdapterError } from "./errors";
-import type { SessionColumns, UserColumns } from "./rows";
-import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
-import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
-import { getUniqueColumn, uniqueColumns } from "./unique";
+import { stripSessionReservedAttributes, stripUserReservedAttributes } from "../utils/attributes";
+import { toAdapterError } from "../utils/errors";
+import type { SessionColumns, UserColumns } from "../utils/rows";
+import { mapJoinedRow, mapRowToSession, mapRowToUser } from "../utils/rows";
+import { getUniqueColumn, uniqueColumns } from "../utils/unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = MySqlColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
@@ -30,6 +30,7 @@ type RequiredColumn<Data> = MySqlColumn<ColumnBaseConfig<any> & { data: Data; no
  */
 export type MySQLSessionTable = MySqlTableWithColumns<{
 	dialect: "mysql";
+	isAlias: boolean;
 	columns: { [Key in keyof SessionColumns]: RequiredColumn<SessionColumns[Key]> };
 	schema: any;
 	name: any;
@@ -43,6 +44,7 @@ export type MySQLSessionTable = MySqlTableWithColumns<{
  */
 export type MySQLUserTable = MySqlTableWithColumns<{
 	dialect: "mysql";
+	isAlias: boolean;
 	columns: { [Key in keyof UserColumns]: RequiredColumn<UserColumns[Key]> };
 	schema: any;
 	name: any;

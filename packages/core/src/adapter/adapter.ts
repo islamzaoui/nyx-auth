@@ -1,121 +1,15 @@
-import type { SessionAPI } from "./api/session";
-
-/**
- * Describes the two shapes of an entity's attributes: how they are stored
- * (`select`) and how they are provided when inserting (`insert`).
- *
- * @typeParam Select - The attribute shape read from the database.
- * @typeParam Insert - The attribute shape accepted when inserting. Defaults to `Select`.
- */
-export type Attributes<Select extends object = object, Insert extends object = Select> = {
-	select: Select;
-	insert: Insert;
-};
-
-/**
- * A session row as stored by an {@link Adapter}.
- *
- * @typeParam A - The shape of the session attributes.
- */
-export interface DatabaseSession<A extends object = object> {
-	/** The session id, also the first part of the session token. */
-	id: string;
-	/** The id of the user this session belongs to. */
-	userId: string;
-	/** The hash of the session secret, never expose this. */
-	secretHash: Uint8Array;
-	/** When the session was created. Used for expiry with an absolute timeout. */
-	createdAt: Date;
-	/** When the session was last verified. Used for inactivity-based expiry. */
-	lastVerifiedAt: Date;
-	/** Custom attributes stored alongside the base columns. */
-	attributes: A;
-}
-
-/**
- * The dates at or before which sessions are expired. A session is expired
- * when it matches any of the cutoffs that are set.
- */
-export interface SessionExpiryCutoffs {
-	/** Set when an inactivity timeout is configured. */
-	lastVerifiedAt?: Date;
-	/** Set when an absolute timeout is configured. */
-	createdAt?: Date;
-}
-
-/**
- * A user row as stored by an {@link Adapter}.
- *
- * @typeParam A - The shape of the user attributes.
- */
-export interface DatabaseUser<A extends object = object> {
-	/** The user id. */
-	id: string;
-	/** Custom attributes stored alongside the base column. */
-	attributes: A;
-}
-
-/**
- * The changes to write to a session row. Omitted fields are left untouched.
- *
- * @typeParam A - The attribute shape accepted when inserting.
- */
-export interface DatabaseSessionUpdate<A extends object = object> {
-	lastVerifiedAt?: Date;
-	attributes?: Partial<A>;
-}
-
-/**
- * The changes to write to a user row. Omitted fields are left untouched.
- *
- * @typeParam A - The attribute shape accepted when inserting.
- */
-export interface DatabaseUserUpdate<A extends object = object> {
-	attributes?: Partial<A>;
-}
-
-/**
- * A session row joined with the row of the user it belongs to.
- *
- * @typeParam A - The shape of the session attributes.
- * @typeParam UA - The shape of the user attributes.
- */
-export interface DatabaseSessionWithUser<A extends object = object, UA extends object = object> {
-	session: DatabaseSession<A>;
-	user: DatabaseUser<UA>;
-}
-
-/**
- * The reason an {@link Adapter} operation failed.
- *
- * - `UNIQUE_VIOLATION`: a unique column already holds the value.
- * - `FOREIGN_KEY_VIOLATION`: a referenced row does not exist or is still in use.
- * - `FIELD_NOT_UNIQUE`: the field of a unique lookup is not a unique column.
- * - `DATABASE_ERROR`: any other failure.
- */
-export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "FIELD_NOT_UNIQUE" | "DATABASE_ERROR";
-
-/**
- * Error thrown by {@link Adapter} methods when a database operation fails.
- *
- * nyx-auth translates the `code` into the `NyxError` thrown to the
- * application. It defaults to `DATABASE_ERROR`. The original error is available via {@link Error.cause}.
- */
-export class AdapterError extends Error {
-	override readonly name = "AdapterError";
-	/** The adapter method that failed. */
-	readonly operation: string;
-	/** The reason the operation failed. */
-	readonly code: AdapterErrorCode;
-
-	constructor(opt: { operation: string; code?: AdapterErrorCode; cause: unknown }) {
-		super(`Adapter operation "${opt.operation}" failed`, {
-			cause: opt.cause,
-		});
-		this.operation = opt.operation;
-		this.code = opt.code ?? "DATABASE_ERROR";
-	}
-}
+import type { SessionAPI } from "../session/session-api";
+import type { UserAPI } from "../user/user-api";
+import type { AdapterError } from "./error";
+import type {
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
+} from "./models";
 
 /**
  * A database adapter used by nyx-auth to persist sessions and users.

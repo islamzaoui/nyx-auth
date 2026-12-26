@@ -1,4 +1,4 @@
-import type { Attributes, DatabaseUser } from "./adapter";
+import type { Attributes } from "./adapter/models";
 
 /** The session fields managed by nyx-auth. */
 interface BaseSession {
@@ -102,11 +102,3 @@ export type AdapterUserAttributes<A> = A extends {
 }
 	? Attributes<Select, Insert>
 	: never;
-
-/** Builds the public user. The base fields are spread last so mapped attributes can never override them. */
-export function toNyxUser<Select extends object, UserAttrs extends object>(
-	user: DatabaseUser<Select>,
-	mapUserAttributes: (attributes: Select) => UserAttrs
-): NyxUser<UserAttrs> {
-	return { ...mapUserAttributes(user.attributes), id: user.id };
-}

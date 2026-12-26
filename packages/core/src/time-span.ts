@@ -1,4 +1,4 @@
-import type { NyxOptions } from "./core";
+import type { NyxOptions } from "./nyx";
 
 /**
  * The unit of a {@link TimeSpan}.

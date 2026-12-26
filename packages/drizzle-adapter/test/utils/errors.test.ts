@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { DrizzleQueryError } from "drizzle-orm";
 
-import { toAdapterError } from "../src/drivers/errors";
+import { toAdapterError } from "../../src/utils/errors";
 
 function driverError(fields: object, message = "driver error") {
 	return new DrizzleQueryError("insert into users", [], Object.assign(new Error(message), fields));

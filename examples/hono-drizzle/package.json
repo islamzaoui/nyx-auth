@@ -13,7 +13,7 @@
 		"@nyx-auth/core": "workspace:*",
 		"@nyx-auth/drizzle-adapter": "workspace:*",
 		"drizzle-orm": "catalog:",
-		"hono": "5.0.5",
+		"hono": "5.0.6",
 		"hono-rate-limiter": "0.5.5",
 		"zod": "4.6.7"
 	},

@@ -1,13 +1,14 @@
-import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "../adapter";
-import type { Nyx, NyxOptions } from "../core";
+import type { Adapter } from "../adapter/adapter";
+import type { Attributes, DatabaseSession, DatabaseUser } from "../adapter/models";
 import { NyxError, toNyxError } from "../errors";
 import { describeError, type Logger } from "../logger";
+import type { Nyx, NyxOptions } from "../nyx";
 import type { TimeSpan } from "../time-span";
 import type { MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
-import { toNyxUser } from "../types";
+import { toNyxUser } from "../user/to-nyx-user";
+import type { UserAPI } from "../user/user-api";
 import { stripSessionReservedAttributes } from "../utils/attributes";
-import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "../utils/crypto";
-import type { UserAPI } from "./user";
+import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "./crypto";
 
 // Looser than the tokens created now, so those from versions with other lengths stay valid.
 const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{20,64}\.[a-kmnp-z2-9]{20,64}$/;

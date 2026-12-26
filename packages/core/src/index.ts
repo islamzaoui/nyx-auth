@@ -35,21 +35,20 @@
  * session?.user.id;
  * ```
  */
-export {
-	type Adapter,
-	AdapterError,
-	type AdapterErrorCode,
-	type Attributes,
-	type DatabaseSession,
-	type DatabaseSessionUpdate,
-	type DatabaseSessionWithUser,
-	type DatabaseUser,
-	type DatabaseUserUpdate,
-	type SessionExpiryCutoffs,
-} from "./adapter";
-export type { RawUserAPI } from "./api/raw-user";
-export { Nyx, type NyxOptions } from "./core";
+export type { Adapter } from "./adapter/adapter";
+export { AdapterError, type AdapterErrorCode } from "./adapter/error";
+export type {
+	Attributes,
+	DatabaseSession,
+	DatabaseSessionUpdate,
+	DatabaseSessionWithUser,
+	DatabaseUser,
+	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
+} from "./adapter/models";
 export { NyxError, type NyxErrorCode } from "./errors";
 export type { Logger } from "./logger";
+export { Nyx, type NyxOptions } from "./nyx";
 export { TimeSpan } from "./time-span";
 export type { InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";
+export type { RawUserAPI } from "./user/raw-user-api";

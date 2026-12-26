@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "../../src/utils/crypto";
+import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "../../src/session/crypto";
 
 const ALPHABET = new Set("abcdefghijkmnpqrstuvwxyz23456789".split(""));
 

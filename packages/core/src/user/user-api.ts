@@ -1,11 +1,12 @@
-import type { Adapter, Attributes } from "../adapter";
-import type { Nyx } from "../core";
+import type { Adapter } from "../adapter/adapter";
+import type { Attributes } from "../adapter/models";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
+import type { Nyx } from "../nyx";
 import type { MappedUserAttributes, NyxUser, UserField, UserFieldValue } from "../types";
-import { toNyxUser } from "../types";
 import { stripUserReservedAttributes } from "../utils/attributes";
-import { RawUserAPI } from "./raw-user";
+import { RawUserAPI } from "./raw-user-api";
+import { toNyxUser } from "./to-nyx-user";
 
 /**
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.

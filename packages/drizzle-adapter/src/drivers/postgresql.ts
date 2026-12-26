@@ -12,11 +12,11 @@ import type { Column, ColumnBaseConfig } from "drizzle-orm";
 import { eq, lte, or } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTableWithColumns } from "drizzle-orm/pg-core";
 import { getTableConfig } from "drizzle-orm/pg-core";
-import { toAdapterError } from "./errors";
-import type { SessionColumns, UserColumns } from "./rows";
-import { mapJoinedRow, mapRowToSession, mapRowToUser } from "./rows";
-import { stripSessionReservedAttributes, stripUserReservedAttributes } from "./sanitize";
-import { getUniqueColumn, uniqueColumns } from "./unique";
+import { stripSessionReservedAttributes, stripUserReservedAttributes } from "../utils/attributes";
+import { toAdapterError } from "../utils/errors";
+import type { SessionColumns, UserColumns } from "../utils/rows";
+import { mapJoinedRow, mapRowToSession, mapRowToUser } from "../utils/rows";
+import { getUniqueColumn, uniqueColumns } from "../utils/unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = PgColumn<any, ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
@@ -30,6 +30,7 @@ type RequiredColumn<Data> = PgColumn<any, ColumnBaseConfig<any> & { data: Data; 
  */
 export type PgSessionTable = PgTableWithColumns<{
 	dialect: "pg";
+	isAlias: boolean;
 	columns: { [Key in keyof SessionColumns]: RequiredColumn<SessionColumns[Key]> };
 	schema: any;
 	name: any;
@@ -43,6 +44,7 @@ export type PgSessionTable = PgTableWithColumns<{
  */
 export type PgUserTable = PgTableWithColumns<{
 	dialect: "pg";
+	isAlias: boolean;
 	columns: { [Key in keyof UserColumns]: RequiredColumn<UserColumns[Key]> };
 	schema: any;
 	name: any;

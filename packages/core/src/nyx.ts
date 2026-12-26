@@ -1,9 +1,9 @@
-import type { Adapter } from "./adapter";
-import { SessionAPI } from "./api/session";
-import { UserAPI } from "./api/user";
+import type { Adapter } from "./adapter/adapter";
 import { createSafeLogger, type Logger } from "./logger";
+import { SessionAPI } from "./session/session-api";
 import { TimeSpan } from "./time-span";
 import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttributes, MappedUserAttributes } from "./types";
+import { UserAPI } from "./user/user-api";
 
 /**
  * Configuration options for the {@link Nyx} instance.

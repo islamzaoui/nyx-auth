@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { DatabaseSession } from "../../src";
 import { Nyx, TimeSpan } from "../../src";
-import { hashSecret } from "../../src/utils/crypto";
+import { hashSecret } from "../../src/session/crypto";
 import type { TestNyx } from "../utils/mock-adapter";
 import { expectResult, MockAdapter } from "../utils/mock-adapter";
 

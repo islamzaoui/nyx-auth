@@ -1,8 +1,9 @@
-import type { Adapter, Attributes } from "../adapter";
+import type { Adapter } from "../adapter/adapter";
+import type { Attributes } from "../adapter/models";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
 import type { NyxUser, UserField, UserFieldValue } from "../types";
-import { toNyxUser } from "../types";
+import { toNyxUser } from "./to-nyx-user";
 
 /**
  * The raw user API, accessed through `nyx.user.raw.*`.

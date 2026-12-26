@@ -5,7 +5,7 @@ import * as mysql from "drizzle-orm/mysql-core";
 import * as pg from "drizzle-orm/pg-core";
 import * as sqlite from "drizzle-orm/sqlite-core";
 
-import { getUniqueColumn, uniqueColumns } from "../src/drivers/unique";
+import { getUniqueColumn, uniqueColumns } from "../../src/utils/unique";
 
 // `snakeCase` and renamed columns check that columns are matched by key and not by database name
 const pgUsers = pg.snakeCase.table(
