@@ -1,6 +1,6 @@
 import type { InferSession } from "@nyx-auth/core";
 import { Nyx, TimeSpan } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
@@ -9,7 +9,7 @@ import { sessions, users } from "./db/schema";
 export const SESSION_TIMEOUT = new TimeSpan(10, "d");
 
 export const nyx = new Nyx({
-	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
 	user: {
 		// Never expose the password hash to the application layer
 		mapUserAttributes: (attributes) => ({

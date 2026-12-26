@@ -5,7 +5,9 @@ import * as mysql from "drizzle-orm/mysql-core";
 import * as pg from "drizzle-orm/pg-core";
 import * as sqlite from "drizzle-orm/sqlite-core";
 
-import { DrizzleAdapter } from "../src";
+import { mysqlAdapter } from "../src/mysql";
+import { postgresAdapter } from "../src/postgres";
+import { sqliteAdapter } from "../src/sqlite";
 
 // These are checked by `bun check`: the functions taking a `db` are never called.
 
@@ -62,24 +64,24 @@ const mysqlSessions = mysql.mysqlTable("sessions", (t) => ({
 	userAgent: t.text(),
 }));
 
-describe("DrizzleAdapter types", () => {
+describe("adapter types", () => {
 	test("infers the attributes of SQLite tables", () => {
 		(db: sqlite.SQLiteAsyncDatabase<any, any, any>) => {
-			const adapter = DrizzleAdapter.sqlite({ db, tables: { sessions: sqliteSessions, users: sqliteUsers } });
+			const adapter = sqliteAdapter({ db, tables: { sessions: sqliteSessions, users: sqliteUsers } });
 			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
 		};
 	});
 
 	test("infers the attributes of PostgreSQL tables", () => {
 		(db: pg.PgAsyncDatabase<any, any>) => {
-			const adapter = DrizzleAdapter.postgres({ db, tables: { sessions: pgSessions, users: pgUsers } });
+			const adapter = postgresAdapter({ db, tables: { sessions: pgSessions, users: pgUsers } });
 			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
 		};
 	});
 
 	test("infers the attributes of MySQL tables", () => {
 		(db: mysql.MySqlAsyncDatabase<any, any>) => {
-			const adapter = DrizzleAdapter.mysql({ db, tables: { sessions: mysqlSessions, users: mysqlUsers } });
+			const adapter = mysqlAdapter({ db, tables: { sessions: mysqlSessions, users: mysqlUsers } });
 			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
 		};
 	});
@@ -102,13 +104,13 @@ describe("DrizzleAdapter types", () => {
 
 		(db: sqlite.SQLiteAsyncDatabase<any, any, any>) =>
 			// @ts-expect-error -- the users table has none of the other session columns
-			DrizzleAdapter.sqlite({ db, tables: { sessions: sqliteUsers, users: sqliteUsers } });
+			sqliteAdapter({ db, tables: { sessions: sqliteUsers, users: sqliteUsers } });
 		(db: pg.PgAsyncDatabase<any, any>) =>
 			// @ts-expect-error -- userId is nullable
-			DrizzleAdapter.postgres({ db, tables: { sessions: nullableUserId, users: pgUsers } });
+			postgresAdapter({ db, tables: { sessions: nullableUserId, users: pgUsers } });
 		(db: mysql.MySqlAsyncDatabase<any, any>) =>
 			// @ts-expect-error -- createdAt is a string
-			DrizzleAdapter.mysql({ db, tables: { sessions: stringDate, users: mysqlUsers } });
+			mysqlAdapter({ db, tables: { sessions: stringDate, users: mysqlUsers } });
 	});
 
 	test("rejects tables with the same name", () => {
@@ -121,6 +123,6 @@ describe("DrizzleAdapter types", () => {
 		}));
 
 		// @ts-expect-error -- the db is never reached
-		expect(() => DrizzleAdapter.sqlite({ db: undefined, tables: { sessions, users: sqliteUsers } })).toThrow("must be different tables");
+		expect(() => sqliteAdapter({ db: undefined, tables: { sessions, users: sqliteUsers } })).toThrow("must be different tables");
 	});
 });

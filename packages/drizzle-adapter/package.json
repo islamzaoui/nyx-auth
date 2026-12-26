@@ -22,13 +22,24 @@
 		"CHANGELOG.md"
 	],
 	"type": "module",
-	"module": "./dist/index.js",
-	"types": "./dist/index.d.ts",
+	"sideEffects": false,
 	"exports": {
-		".": {
+		"./sqlite": {
 			"import": {
-				"types": "./dist/index.d.ts",
-				"default": "./dist/index.js"
+				"types": "./dist/sqlite.d.ts",
+				"default": "./dist/sqlite.js"
+			}
+		},
+		"./postgres": {
+			"import": {
+				"types": "./dist/postgres.d.ts",
+				"default": "./dist/postgres.js"
+			}
+		},
+		"./mysql": {
+			"import": {
+				"types": "./dist/mysql.d.ts",
+				"default": "./dist/mysql.js"
 			}
 		},
 		"./package.json": "./package.json"

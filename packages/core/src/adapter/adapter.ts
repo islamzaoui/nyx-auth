@@ -15,7 +15,7 @@ import type {
  * A database adapter used by nyx-auth to persist sessions and users.
  *
  * Implement this interface to support a new database, or use an existing
- * implementation such as {@link "@nyx-auth/drizzle-adapter"!DrizzleAdapter}.
+ * implementation such as `@nyx-auth/drizzle-adapter`.
  *
  * ### Conventions
  *

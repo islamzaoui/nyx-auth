@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { blob, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-import { DrizzleAdapter } from "../../src";
+import { sqliteAdapter } from "../../src/sqlite";
 import type { TestDatabase } from "./contract";
 import { testDriver } from "./contract";
 
@@ -56,12 +56,12 @@ async function open(): Promise<TestDatabase> {
 
 	const db = drizzle({ client });
 	return {
-		adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
-		restrictAdapter: DrizzleAdapter.sqlite({ db, tables: { sessions: restrictSessions, users } }),
-		orphanAdapter: DrizzleAdapter.sqlite({ db, tables: { sessions: orphanSessions, users } }),
+		adapter: sqliteAdapter({ db, tables: { sessions, users } }),
+		restrictAdapter: sqliteAdapter({ db, tables: { sessions: restrictSessions, users } }),
+		orphanAdapter: sqliteAdapter({ db, tables: { sessions: orphanSessions, users } }),
 		// @ts-expect-error -- a text secretHash column is the misconfiguration under test
-		textHashAdapter: DrizzleAdapter.sqlite({ db, tables: { sessions: textHashSessions, users } }),
-		missingAdapter: DrizzleAdapter.sqlite({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
+		textHashAdapter: sqliteAdapter({ db, tables: { sessions: textHashSessions, users } }),
+		missingAdapter: sqliteAdapter({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
 		async reset() {
 			for (const table of [sessions, restrictSessions, orphanSessions, textHashSessions, users]) db.delete(table).run();
 		},

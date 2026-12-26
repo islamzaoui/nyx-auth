@@ -187,13 +187,13 @@ Then pass it to the adapter with your tables:
 ```ts
 // src/lib/nyx.ts
 import { Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
 
 export const nyx = new Nyx({
-	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
 	session: {
 		mapSessionAttributes: (attributes) => ({
 			ipAddress: attributes.ipAddress,
@@ -211,13 +211,13 @@ export const nyx = new Nyx({
 });
 ```
 
-Use the factory for your database. They all take the same arguments:
+Each database has its own entry point, so your app only includes the code for the one you use. The factories all take the same arguments:
 
-| Database   | Factory                   |
-| ---------- | ------------------------- |
-| SQLite     | `DrizzleAdapter.sqlite`   |
-| PostgreSQL | `DrizzleAdapter.postgres` |
-| MySQL      | `DrizzleAdapter.mysql`    |
+| Database   | Factory           | Import from                          |
+| ---------- | ----------------- | ------------------------------------ |
+| SQLite     | `sqliteAdapter`   | `@nyx-auth/drizzle-adapter/sqlite`   |
+| PostgreSQL | `postgresAdapter` | `@nyx-auth/drizzle-adapter/postgres` |
+| MySQL      | `mysqlAdapter`    | `@nyx-auth/drizzle-adapter/mysql`    |
 
 See the [`@nyx-auth/core` README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#readme) for how to use the instance, or the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle) for a complete app.
 
@@ -272,7 +272,7 @@ MySQL has no `RETURNING`, so inserted rows are read back in a transaction. This 
 
 ## Types
 
-Types for the tables each factory accepts, e.g. to constrain your own generic functions:
+Types for the tables each factory accepts, exported from the same entry point, e.g. to constrain your own generic functions:
 
 | Database   | Sessions             | Users             |
 | ---------- | -------------------- | ----------------- |

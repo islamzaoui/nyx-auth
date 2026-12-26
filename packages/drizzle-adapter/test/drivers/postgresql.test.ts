@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { bytea, pgSchema, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
 
-import { DrizzleAdapter } from "../../src";
+import { postgresAdapter } from "../../src/postgres";
 import type { TestDatabase } from "./contract";
 import { testDriver } from "./contract";
 
@@ -58,12 +58,12 @@ async function open(): Promise<TestDatabase> {
 
 	const db = drizzle({ client });
 	return {
-		adapter: DrizzleAdapter.postgres({ db, tables: { sessions, users } }),
-		restrictAdapter: DrizzleAdapter.postgres({ db, tables: { sessions: restrictSessions, users } }),
-		orphanAdapter: DrizzleAdapter.postgres({ db, tables: { sessions: orphanSessions, users } }),
+		adapter: postgresAdapter({ db, tables: { sessions, users } }),
+		restrictAdapter: postgresAdapter({ db, tables: { sessions: restrictSessions, users } }),
+		orphanAdapter: postgresAdapter({ db, tables: { sessions: orphanSessions, users } }),
 		// @ts-expect-error -- a text secretHash column is the misconfiguration under test
-		textHashAdapter: DrizzleAdapter.postgres({ db, tables: { sessions: textHashSessions, users } }),
-		missingAdapter: DrizzleAdapter.postgres({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
+		textHashAdapter: postgresAdapter({ db, tables: { sessions: textHashSessions, users } }),
+		missingAdapter: postgresAdapter({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
 		async reset() {
 			for (const table of [sessions, restrictSessions, orphanSessions, textHashSessions, users]) await db.delete(table);
 		},
@@ -80,7 +80,7 @@ test("postgresql driver joins same-named tables in different schemas", async () 
 	const sessions = pgSchema("b").table("entries", { ...baseColumns, secretHash: bytea("secret_hash").notNull() });
 	const client = await PGlite.create();
 	await client.exec(`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.entries (id TEXT PRIMARY KEY); ${createSessionsSql("b.entries")}`);
-	const adapter = DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users } });
+	const adapter = postgresAdapter({ db: drizzle({ client }), tables: { sessions, users } });
 
 	const now = new Date();
 	await adapter.insertUser({ id: "u1", attributes: {} });

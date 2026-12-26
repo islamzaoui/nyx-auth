@@ -3,9 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { blob, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
 import { drizzle } from "drizzle-orm/mysql2";
 import { createPool } from "mysql2";
-
-import { DrizzleAdapter } from "../../src";
 import { affectedRows } from "../../src/drivers/mysql";
+import { mysqlAdapter } from "../../src/mysql";
 import type { TestDatabase } from "./contract";
 import { testDriver } from "./contract";
 
@@ -75,12 +74,12 @@ async function open(): Promise<TestDatabase> {
 
 	const db = drizzle({ client: pool });
 	return {
-		adapter: DrizzleAdapter.mysql({ db, tables: { sessions, users } }),
-		restrictAdapter: DrizzleAdapter.mysql({ db, tables: { sessions: restrictSessions, users } }),
-		orphanAdapter: DrizzleAdapter.mysql({ db, tables: { sessions: orphanSessions, users } }),
+		adapter: mysqlAdapter({ db, tables: { sessions, users } }),
+		restrictAdapter: mysqlAdapter({ db, tables: { sessions: restrictSessions, users } }),
+		orphanAdapter: mysqlAdapter({ db, tables: { sessions: orphanSessions, users } }),
 		// @ts-expect-error -- a text secretHash column is the misconfiguration under test
-		textHashAdapter: DrizzleAdapter.mysql({ db, tables: { sessions: textHashSessions, users } }),
-		missingAdapter: DrizzleAdapter.mysql({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
+		textHashAdapter: mysqlAdapter({ db, tables: { sessions: textHashSessions, users } }),
+		missingAdapter: mysqlAdapter({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
 		async reset() {
 			for (const table of [sessions, restrictSessions, orphanSessions, textHashSessions, users]) await db.delete(table);
 		},

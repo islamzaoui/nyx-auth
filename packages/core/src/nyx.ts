@@ -86,10 +86,10 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
  *
  * ```ts
  * import { Nyx } from "@nyx-auth/core";
- * import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+ * import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
  *
  * export const nyx = new Nyx({
- * 	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+ * 	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,

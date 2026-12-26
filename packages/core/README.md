@@ -50,13 +50,13 @@ Create one instance and share it across your app. This example uses the Drizzle 
 ```ts
 // src/lib/nyx.ts
 import { type InferSession, type InferUser, Nyx } from "@nyx-auth/core";
-import { DrizzleAdapter } from "@nyx-auth/drizzle-adapter";
+import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
 
 export const nyx = new Nyx({
-	adapter: DrizzleAdapter.sqlite({ db, tables: { sessions, users } }),
+	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
 	session: {
 		mapSessionAttributes: (attributes) => ({
 			ipAddress: attributes.ipAddress,
