@@ -1,6 +1,7 @@
 import type { Adapter } from "./adapter";
 import { SessionAPI } from "./api/session";
 import { UserAPI } from "./api/user";
+import { createSafeLogger, type Logger } from "./logger";
 import { TimeSpan } from "./time-span";
 import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttributes, MappedUserAttributes } from "./types";
 
@@ -16,6 +17,14 @@ import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttr
 export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> {
 	/** The database adapter used to persist sessions and users. */
 	adapter: A & Adapter<AdapterSessionAttributes<A>, AdapterUserAttributes<A>>;
+	/**
+	 * Receives the failures of best-effort writes and the reasons session
+	 * tokens are rejected, e.g. `console`. Errors thrown to the application
+	 * are not logged.
+	 *
+	 * @defaultValue `undefined`, nothing is logged
+	 */
+	logger?: Logger;
 	session: {
 		/**
 		 * How long a session stays valid after its last verified activity.
@@ -29,17 +38,6 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
 		 * @defaultValue {@link TimeSpan} of 1 hour (`new TimeSpan(1, "h")`)
 		 */
 		activityCheckInterval?: TimeSpan;
-		/**
-		 * Returns the current time used for expiry checks, creation
-		 * timestamps and `lastVerifiedAt` refresh.
-		 *
-		 * Session expiry is wall-clock based, so the default reads the
-		 * system clock. Override this in tests to control time
-		 * deterministically instead of sleeping against the real clock.
-		 *
-		 * @defaultValue `() => new Date()`
-		 */
-		now?: () => Date;
 		/**
 		 * Maps the session attributes stored in the database to the attributes
 		 * exposed to the application.
@@ -127,15 +125,14 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 		}
 
 		const createId = options.user.createId ?? (() => crypto.randomUUID());
-		const now = options.session.now ?? (() => new Date());
 
 		this.session = new SessionAPI(
 			options.adapter,
 			inactivityTimeout,
 			activityCheckInterval,
-			now,
 			options.session.mapSessionAttributes,
-			options.user.mapUserAttributes
+			options.user.mapUserAttributes,
+			createSafeLogger(options.logger)
 		);
 		this.user = new UserAPI(options.adapter, createId, options.user.mapUserAttributes);
 	}

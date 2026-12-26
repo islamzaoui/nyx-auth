@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import type { Adapter, Attributes } from "@nyx-auth/core";
 import { AdapterError, Nyx, NyxError, TimeSpan } from "@nyx-auth/core";
@@ -339,10 +339,12 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 		});
 
 		describe("through Nyx", () => {
-			let now: Date;
-
 			beforeEach(() => {
-				now = START;
+				setSystemTime(START);
+			});
+
+			afterEach(() => {
+				setSystemTime();
 			});
 
 			function createNyx() {
@@ -351,7 +353,6 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 					session: {
 						inactivityTimeout: new TimeSpan(2, "h"),
 						activityCheckInterval: new TimeSpan(1, "h"),
-						now: () => now,
 						mapSessionAttributes: ({ ipAddress }) => ({ ipAddress }),
 					},
 					user: { mapUserAttributes: ({ email }) => ({ email }) },
@@ -368,15 +369,15 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 				const [id, secret = ""] = token.split(".");
 				expect(await nyx.session.validateToken(`${id}.${secret.replace(/./g, "a")}`)).toBeNull();
 
-				now = after(1.5 * HOUR_MS);
+				setSystemTime(after(1.5 * HOUR_MS));
 				expect(await nyx.session.validateToken(token)).not.toBeNull();
-				expect((await adapter.findSessionWithUserById(value.id))?.session.lastVerifiedAt).toEqual(now);
+				expect((await adapter.findSessionWithUserById(value.id))?.session.lastVerifiedAt).toEqual(after(1.5 * HOUR_MS));
 
 				// Past the timeout since creation, but not since the refresh
-				now = after(3 * HOUR_MS);
+				setSystemTime(after(3 * HOUR_MS));
 				expect(await nyx.session.validateToken(token)).not.toBeNull();
 
-				now = after(6 * HOUR_MS);
+				setSystemTime(after(6 * HOUR_MS));
 				expect(await nyx.session.validateToken(token)).toBeNull();
 				expect(await adapter.deleteSessionById(value.id)).toBe(false);
 			});

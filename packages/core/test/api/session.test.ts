@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import type { DatabaseSession } from "../../src";
 import { Nyx, TimeSpan } from "../../src";
 import { hashSecret } from "../../src/utils/crypto";
@@ -10,21 +10,22 @@ const INACTIVITY_TIMEOUT = new TimeSpan(10, "m");
 const ACTIVITY_CHECK_INTERVAL = new TimeSpan(1, "m");
 const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{32}\.[a-kmnp-z2-9]{52}$/;
 
-let nowMs = BASE_TIME.getTime();
-const now = () => new Date(nowMs);
 const advance = (ms: number) => {
-	nowMs += ms;
+	setSystemTime(Date.now() + ms);
 };
 
 beforeEach(() => {
-	nowMs = BASE_TIME.getTime();
+	setSystemTime(BASE_TIME);
+});
+
+afterEach(() => {
+	setSystemTime();
 });
 
 function createNyx(adapter: MockAdapter): TestNyx {
 	return new Nyx({
 		adapter,
 		session: {
-			now,
 			inactivityTimeout: INACTIVITY_TIMEOUT,
 			activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
 			mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
@@ -117,7 +118,7 @@ describe("nyx.session.validateToken", () => {
 
 		const id = "a".repeat(32);
 		const secret = "b".repeat(32);
-		await adapter.insertSession({ ...makeSession(id, "user-1", nowMs), secretHash: await hashSecret(secret) });
+		await adapter.insertSession({ ...makeSession(id, "user-1", Date.now()), secretHash: await hashSecret(secret) });
 
 		expect(await nyx.session.validateToken(`${id}.${secret}`)).toMatchObject({ id });
 	});
@@ -178,7 +179,7 @@ describe("nyx.session.validateToken", () => {
 		const result = await nyx.session.validateToken(token);
 		expect(result).not.toBeNull();
 		const refreshed = adapter.sessions.get(value.id);
-		expect(refreshed?.lastVerifiedAt.getTime()).toBe(nowMs);
+		expect(refreshed?.lastVerifiedAt.getTime()).toBe(Date.now());
 		expect(adapter.calls).toContain("updateSessionbyId");
 	});
 
@@ -228,7 +229,6 @@ describe("nyx.session.validateToken", () => {
 		const nyx = new Nyx({
 			adapter,
 			session: {
-				now,
 				inactivityTimeout: INACTIVITY_TIMEOUT,
 				activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
 				mapSessionAttributes: (): object => ({

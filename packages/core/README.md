@@ -174,6 +174,26 @@ try {
 
 The original error is available via `error.cause`.
 
+## Logging
+
+Nothing is logged by default. Pass your `logger` to see what isn't thrown. `console`, Pino, Winston and any other logger with `debug` and `warn` methods work as is:
+
+```ts
+const nyx = new Nyx({
+	logger: console, // or pino(), winston.createLogger(), ...
+	// ...
+});
+```
+
+| Level   | Logged when                                                                                                             |
+| ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `warn`  | `validateToken` failed to refresh `lastVerifiedAt` or to delete an expired session, with the reason                     |
+| `debug` | `validateToken` rejected a token because it is malformed, its session is not found or expired, or its secret is wrong    |
+
+Each method is called with a single string.
+
+Session tokens and secrets are never logged. Errors thrown as a `NyxError` aren't logged either, so your app can handle them once. A logger that throws never affects the result.
+
 ## Custom adapters
 
 Implement the `Adapter` interface to support any database or storage backend.
@@ -253,16 +273,12 @@ Adapter methods must throw on failure, never return the error. Throw an `Adapter
 | Option                          | Type                   | Default               |
 | ------------------------------- | ---------------------- | --------------------- |
 | `adapter`                       | `Adapter`              | (required)            |
+| `logger`                        | `Logger`               | (none)                |
 | `session.inactivityTimeout`     | `TimeSpan`             | `10 days`             |
 | `session.activityCheckInterval` | `TimeSpan`             | `1 hour`              |
-| `session.now`                   | `() => Date`           | `() => new Date()`    |
 | `session.mapSessionAttributes`  | `(db) => SessionAttrs` | (required)            |
 | `user.createId`                 | `() => string`         | `crypto.randomUUID()` |
 | `user.mapUserAttributes`        | `(db) => UserAttrs`    | (required)            |
-
-`session.now` returns the current time used for expiry checks, creation
-timestamps and `lastVerifiedAt` refresh. Override it in tests to control time
-deterministically instead of sleeping against the real clock.
 
 ### `nyx.session`
 

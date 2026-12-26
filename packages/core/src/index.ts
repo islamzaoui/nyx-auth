@@ -49,5 +49,6 @@ export {
 export type { RawUserAPI } from "./api/raw-user";
 export { Nyx, type NyxOptions } from "./core";
 export { NyxError, type NyxErrorCode } from "./errors";
+export type { Logger } from "./logger";
 export { TimeSpan } from "./time-span";
 export type { InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";

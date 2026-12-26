@@ -1,6 +1,7 @@
 import type { Adapter, Attributes, DatabaseSession, DatabaseUser } from "../adapter";
 import type { Nyx, NyxOptions } from "../core";
 import { NyxError, toNyxError } from "../errors";
+import { describeError, type Logger } from "../logger";
 import type { TimeSpan } from "../time-span";
 import type { MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
 import { toNyxUser } from "../types";
@@ -38,24 +39,24 @@ export class SessionAPI<
 	private readonly adapter: Adapter<A, UA>;
 	private readonly inactivityTimeout: TimeSpan;
 	private readonly activityCheckInterval: TimeSpan;
-	private readonly now: () => Date;
 	private readonly mapSessionAttributes: (attributes: A["select"]) => SessionAttrs;
 	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
+	private readonly logger: Logger;
 
 	constructor(
 		adapter: Adapter<A, UA>,
 		inactivityTimeout: TimeSpan,
 		activityCheckInterval: TimeSpan,
-		now: () => Date,
 		mapSessionAttributes: (attributes: A["select"]) => SessionAttrs,
-		mapUserAttributes: (attributes: UA["select"]) => UserAttrs
+		mapUserAttributes: (attributes: UA["select"]) => UserAttrs,
+		logger: Logger
 	) {
 		this.adapter = adapter;
 		this.inactivityTimeout = inactivityTimeout;
 		this.activityCheckInterval = activityCheckInterval;
-		this.now = now;
 		this.mapSessionAttributes = mapSessionAttributes;
 		this.mapUserAttributes = mapUserAttributes;
+		this.logger = logger;
 	}
 
 	/**
@@ -92,7 +93,7 @@ export class SessionAPI<
 			const user = await this.adapter.findUserById(userId);
 			if (!user) throw new NyxError({ code: "USER_NOT_FOUND" });
 
-			const now = this.now();
+			const now = new Date();
 
 			const id = generateSessionId();
 			const secret = generateSessionSecret();
@@ -125,7 +126,8 @@ export class SessionAPI<
 	 *   exist, the secret is wrong, or the session has expired.
 	 * - Deletes expired sessions and refreshes `lastVerifiedAt` when the
 	 *   {@link NyxOptions.session.activityCheckInterval} has elapsed. Both
-	 *   are best-effort writes: failures never change the validation result.
+	 *   are best-effort writes: failures never change the validation result,
+	 *   and are reported to {@link NyxOptions.logger}.
 	 *
 	 * ### Example
 	 *
@@ -150,14 +152,17 @@ export class SessionAPI<
 	}
 
 	private async validateTokenInternal(token: string): Promise<NyxSession<SessionAttrs, UserAttrs> | null> {
-		if (!SESSION_TOKEN_PATTERN.test(token)) return null;
+		if (!SESSION_TOKEN_PATTERN.test(token)) {
+			this.logger.debug("Nyx: session token rejected: malformed");
+			return null;
+		}
 
 		const tokenParts = token.split(".");
 		const sessionId = tokenParts[0];
 		const sessionSecret = tokenParts[1];
 		if (!sessionId || !sessionSecret) return null;
 
-		const now = this.now();
+		const now = new Date();
 
 		const combined = await this.adapter.findSessionWithUserById(sessionId);
 		if (!combined) {
@@ -170,6 +175,7 @@ export class SessionAPI<
 			// (joined row + mapping vs a miss) still differs slightly, so the
 			// oracle is narrowed rather than eliminated.
 			await this.compareWithDummySecret(sessionSecret);
+			this.logger.debug(`Nyx: session token rejected: session or user not found (session ${sessionId})`);
 			return null;
 		}
 
@@ -183,11 +189,15 @@ export class SessionAPI<
 		const tokenSecretHash = await hashSecret(sessionSecret);
 		const validSecret = constantTimeEqual(tokenSecretHash, dbSession.secretHash);
 		if (!validSecret) {
+			// Same level as when the session is not found, so logging doesn't widen the timing
+			// difference between the two paths.
+			this.logger.debug(`Nyx: session token rejected: wrong secret (session ${sessionId})`);
 			return null;
 		}
 
 		const activeSession = await this.checkSessionExpiry(dbSession, now);
 		if (!activeSession) {
+			this.logger.debug(`Nyx: session token rejected: session expired (session ${sessionId})`);
 			return null;
 		}
 
@@ -198,7 +208,9 @@ export class SessionAPI<
 			try {
 				await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now });
 				lastVerifiedAt = now;
-			} catch {}
+			} catch (error) {
+				this.logger.warn(`Nyx: failed to refresh lastVerifiedAt (session ${sessionId}): ${describeError(error)}`);
+			}
 		}
 
 		return this.toNyxSession({ ...dbSession, lastVerifiedAt }, dbUser);
@@ -241,7 +253,7 @@ export class SessionAPI<
 	 */
 	async invalidateExpiredSessions(): Promise<number> {
 		try {
-			const olderThan = new Date(this.now().getTime() - this.inactivityTimeout.milliseconds());
+			const olderThan = new Date(Date.now() - this.inactivityTimeout.milliseconds());
 			return await this.adapter.deleteExpiredSessions(olderThan);
 		} catch (cause) {
 			throw toNyxError(cause);
@@ -292,8 +304,10 @@ export class SessionAPI<
 		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds, so failures are
-			// ignored and the row is retried on the next validation.
-			await this.adapter.deleteSessionById(session.id).catch((_err) => {});
+			// only logged and the row is retried on the next validation.
+			await this.adapter.deleteSessionById(session.id).catch((error) => {
+				this.logger.warn(`Nyx: failed to delete an expired session (session ${session.id}): ${describeError(error)}`);
+			});
 			return null;
 		}
 		return session;
