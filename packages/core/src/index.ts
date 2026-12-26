@@ -45,6 +45,7 @@ export {
 	type DatabaseSessionWithUser,
 	type DatabaseUser,
 	type DatabaseUserUpdate,
+	type SessionExpiryCutoffs,
 } from "./adapter";
 export type { RawUserAPI } from "./api/raw-user";
 export { Nyx, type NyxOptions } from "./core";

@@ -291,6 +291,128 @@ describe("nyx.session.invalidateAll", () => {
 	});
 });
 
+describe("session.absoluteTimeout", () => {
+	const ABSOLUTE_TIMEOUT = new TimeSpan(10, "m");
+
+	function createAbsoluteNyx(adapter: MockAdapter): TestNyx {
+		return new Nyx({
+			adapter,
+			session: {
+				absoluteTimeout: ABSOLUTE_TIMEOUT,
+				activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
+				mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
+			},
+			user: { mapUserAttributes: (attributes) => ({ email: attributes.email }) },
+		});
+	}
+
+	test("expires a session that is still being used", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createAbsoluteNyx(adapter);
+		const { token, value } = await nyx.session.create("user-1", {});
+
+		advance(ABSOLUTE_TIMEOUT.milliseconds() - 1);
+		const session = expectResult(await nyx.session.validateToken(token));
+		expect(session.lastVerifiedAt).toEqual(new Date());
+
+		advance(1);
+		expect(await nyx.session.validateToken(token)).toBeNull();
+		expect(adapter.sessions.has(value.id)).toBe(false);
+	});
+
+	test("invalidateExpiredSessions deletes sessions by their creation date", async () => {
+		const createdAt = (ms: number) => new Date(BASE_TIME.getTime() - ms);
+		const adapter = new MockAdapter({
+			sessions: [
+				{ ...makeSession("expired", "user-1", BASE_TIME.getTime()), createdAt: createdAt(ABSOLUTE_TIMEOUT.milliseconds()) },
+				{ ...makeSession("active", "user-1", BASE_TIME.getTime()), createdAt: createdAt(ABSOLUTE_TIMEOUT.milliseconds() - 1) },
+			],
+		});
+
+		expect(await createAbsoluteNyx(adapter).session.invalidateExpiredSessions()).toBe(1);
+		expect([...adapter.sessions.keys()]).toEqual(["active"]);
+	});
+
+	const mappers = {
+		session: { mapSessionAttributes: () => ({}) },
+		user: { mapUserAttributes: () => ({}) },
+	};
+
+	test("can be shorter than the activity check interval", () => {
+		const session = { ...mappers.session, absoluteTimeout: new TimeSpan(5, "m") };
+		expect(() => new Nyx({ ...mappers, adapter: new MockAdapter(), session })).not.toThrow();
+	});
+
+	test("must be greater than zero", () => {
+		const session = { ...mappers.session, absoluteTimeout: new TimeSpan(0, "m") };
+		expect(() => new Nyx({ ...mappers, adapter: new MockAdapter(), session })).toThrow("absoluteTimeout must be greater than zero");
+	});
+
+	test("must be greater than inactivityTimeout", () => {
+		const session = {
+			...mappers.session,
+			inactivityTimeout: INACTIVITY_TIMEOUT,
+			absoluteTimeout: INACTIVITY_TIMEOUT,
+			activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
+		};
+		expect(() => new Nyx({ ...mappers, adapter: new MockAdapter(), session })).toThrow("inactivityTimeout must be less than");
+	});
+});
+
+describe("session.absoluteTimeout with session.inactivityTimeout", () => {
+	function createCombinedNyx(adapter: MockAdapter): TestNyx {
+		return new Nyx({
+			adapter,
+			session: {
+				inactivityTimeout: INACTIVITY_TIMEOUT,
+				absoluteTimeout: new TimeSpan(15, "m"),
+				activityCheckInterval: ACTIVITY_CHECK_INTERVAL,
+				mapSessionAttributes: (attributes) => ({ ipAddress: attributes.ipAddress }),
+			},
+			user: { mapUserAttributes: (attributes) => ({ email: attributes.email }) },
+		});
+	}
+
+	test("expires an unused session after the inactivity timeout", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createCombinedNyx(adapter);
+		const { token } = await nyx.session.create("user-1", {});
+
+		advance(INACTIVITY_TIMEOUT.milliseconds());
+		expect(await nyx.session.validateToken(token)).toBeNull();
+	});
+
+	test("expires a used session after the absolute timeout", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createCombinedNyx(adapter);
+		const { token } = await nyx.session.create("user-1", {});
+
+		advance(8 * 60_000);
+		expect(await nyx.session.validateToken(token)).not.toBeNull();
+		advance(7 * 60_000 - 1);
+		expect(await nyx.session.validateToken(token)).not.toBeNull();
+		advance(1);
+		expect(await nyx.session.validateToken(token)).toBeNull();
+	});
+
+	test("invalidateExpiredSessions deletes sessions past either timeout", async () => {
+		const minutesAgo = (minutes: number) => BASE_TIME.getTime() - minutes * 60_000;
+		const adapter = new MockAdapter({
+			sessions: [
+				makeSession("inactive", "user-1", minutesAgo(10)),
+				{ ...makeSession("old", "user-1", minutesAgo(0)), createdAt: new Date(minutesAgo(15)) },
+				{ ...makeSession("active", "user-1", minutesAgo(9)), createdAt: new Date(minutesAgo(14)) },
+			],
+		});
+
+		expect(await createCombinedNyx(adapter).session.invalidateExpiredSessions()).toBe(2);
+		expect([...adapter.sessions.keys()]).toEqual(["active"]);
+	});
+});
+
 describe("nyx.session.updateAttributes", () => {
 	test("updates attributes and strips reserved keys", async () => {
 		const adapter = new MockAdapter();

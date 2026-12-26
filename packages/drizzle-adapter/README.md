@@ -179,7 +179,7 @@ sqliteTable(
 );
 ```
 
-Also index the session table's `lastVerifiedAt` column if you use `nyx.session.invalidateExpiredSessions` — the sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans the whole table on every run. Depending on the database, it can also lock more rows than it deletes.
+Also index the session table's `lastVerifiedAt` column if you use `nyx.session.invalidateExpiredSessions` — the sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans the whole table on every run. With `session.absoluteTimeout`, the sweep compares `createdAt`, so index that column too, or instead if `session.inactivityTimeout` is not set. Depending on the database, it can also lock more rows than it deletes.
 
 ## Type inference
 

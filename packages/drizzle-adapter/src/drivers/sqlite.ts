@@ -6,9 +6,10 @@ import type {
 	DatabaseSessionWithUser,
 	DatabaseUser,
 	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
 } from "@nyx-auth/core";
 import type { Column, ColumnBaseConfig } from "drizzle-orm";
-import { eq, lte } from "drizzle-orm";
+import { eq, lte, or } from "drizzle-orm";
 import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import { getTableConfig } from "drizzle-orm/sqlite-core";
 import { toAdapterError } from "./errors";
@@ -124,11 +125,16 @@ class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements 
 			});
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
+	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
+		const expired = or(
+			cutoffs.lastVerifiedAt && lte(this.sessionTable.lastVerifiedAt, cutoffs.lastVerifiedAt),
+			cutoffs.createdAt && lte(this.sessionTable.createdAt, cutoffs.createdAt)
+		);
+		// Without a condition, the query would delete every session
+		if (!expired) return 0;
+
 		return Promise.resolve()
-			.then(() =>
-				this.db.delete(this.sessionTable).where(lte(this.sessionTable.lastVerifiedAt, olderThan)).returning({ id: this.sessionTable.id }).all()
-			)
+			.then(() => this.db.delete(this.sessionTable).where(expired).returning({ id: this.sessionTable.id }).all())
 			.then((deleted) => deleted.length)
 			.catch((cause) => {
 				throw toAdapterError("sqlite", "deleteExpiredSessions", cause);

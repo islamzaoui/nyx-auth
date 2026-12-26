@@ -19,6 +19,14 @@ const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{20,64}\.[a-kmnp-z2-9]{20,64}$/;
 // the real comparison.
 const DUMMY_SECRET_HASH = new Uint8Array(32);
 
+/** A session expires as soon as one of the timeouts has elapsed. */
+interface SessionTimeouts {
+	/** Measured from `lastVerifiedAt`. */
+	inactivity: TimeSpan | undefined;
+	/** Measured from `createdAt`. */
+	absolute: TimeSpan | undefined;
+}
+
 /**
  * The session API, accessed through `nyx.session.*` on a {@link Nyx} instance.
  *
@@ -37,7 +45,7 @@ export class SessionAPI<
 	UserAttrs extends MappedUserAttributes,
 > {
 	private readonly adapter: Adapter<A, UA>;
-	private readonly inactivityTimeout: TimeSpan;
+	private readonly timeouts: SessionTimeouts;
 	private readonly activityCheckInterval: TimeSpan;
 	private readonly mapSessionAttributes: (attributes: A["select"]) => SessionAttrs;
 	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
@@ -45,14 +53,14 @@ export class SessionAPI<
 
 	constructor(
 		adapter: Adapter<A, UA>,
-		inactivityTimeout: TimeSpan,
+		timeouts: SessionTimeouts,
 		activityCheckInterval: TimeSpan,
 		mapSessionAttributes: (attributes: A["select"]) => SessionAttrs,
 		mapUserAttributes: (attributes: UA["select"]) => UserAttrs,
 		logger: Logger
 	) {
 		this.adapter = adapter;
-		this.inactivityTimeout = inactivityTimeout;
+		this.timeouts = timeouts;
 		this.activityCheckInterval = activityCheckInterval;
 		this.mapSessionAttributes = mapSessionAttributes;
 		this.mapUserAttributes = mapUserAttributes;
@@ -76,7 +84,7 @@ export class SessionAPI<
 	 * 	secure: true,
 	 * 	sameSite: "Lax",
 	 * 	path: "/",
-	 * 	maxAge: 60 * 60 * 24 * 10, // same as `session.inactivityTimeout`
+	 * 	maxAge: 60 * 60 * 24 * 10, // same as the session timeout
 	 * });
 	 * ```
 	 *
@@ -243,18 +251,23 @@ export class SessionAPI<
 	/**
 	 * Deletes all expired sessions.
 	 *
-	 * A session is expired when it has exceeded the inactivity timeout — the
-	 * same check used during validation. Expired sessions are normally only
-	 * deleted lazily when their token is re-presented, so call this regularly
-	 * (e.g. on a cron job) to stop stale rows from accumulating.
+	 * A session is expired when it has exceeded the inactivity timeout or the
+	 * absolute timeout, whichever are configured — the same check used during
+	 * validation. Expired sessions are normally only deleted lazily when their
+	 * token is re-presented, so call this regularly (e.g. on a cron job) to
+	 * stop stale rows from accumulating.
 	 *
 	 * @returns The number of sessions deleted.
 	 * @throws {NyxError} If the operation fails.
 	 */
 	async invalidateExpiredSessions(): Promise<number> {
 		try {
-			const olderThan = new Date(Date.now() - this.inactivityTimeout.milliseconds());
-			return await this.adapter.deleteExpiredSessions(olderThan);
+			const { inactivity, absolute } = this.timeouts;
+			const now = Date.now();
+			return await this.adapter.deleteExpiredSessions({
+				...(inactivity && { lastVerifiedAt: new Date(now - inactivity.milliseconds()) }),
+				...(absolute && { createdAt: new Date(now - absolute.milliseconds()) }),
+			});
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -301,7 +314,8 @@ export class SessionAPI<
 	}
 
 	private async checkSessionExpiry(session: DatabaseSession<A["select"]>, now: Date): Promise<DatabaseSession<A["select"]> | null> {
-		if (this.inactivityTimeout.elapsedSince(session.lastVerifiedAt, now)) {
+		const { inactivity, absolute } = this.timeouts;
+		if (inactivity?.elapsedSince(session.lastVerifiedAt, now) || absolute?.elapsedSince(session.createdAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds, so failures are
 			// only logged and the row is retried on the next validation.

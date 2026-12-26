@@ -6,9 +6,10 @@ import type {
 	DatabaseSessionWithUser,
 	DatabaseUser,
 	DatabaseUserUpdate,
+	SessionExpiryCutoffs,
 } from "@nyx-auth/core";
 import type { Column, ColumnBaseConfig } from "drizzle-orm";
-import { eq, lte } from "drizzle-orm";
+import { eq, lte, or } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import { getTableConfig } from "drizzle-orm/mysql-core";
 import { toAdapterError } from "./errors";
@@ -129,10 +130,17 @@ class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements A
 			});
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
+	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
+		const expired = or(
+			cutoffs.lastVerifiedAt && lte(this.sessionTable.lastVerifiedAt, cutoffs.lastVerifiedAt),
+			cutoffs.createdAt && lte(this.sessionTable.createdAt, cutoffs.createdAt)
+		);
+		// Without a condition, the query would delete every session
+		if (!expired) return 0;
+
 		return this.db
 			.delete(this.sessionTable)
-			.where(lte(this.sessionTable.lastVerifiedAt, olderThan))
+			.where(expired)
 			.then((result) => affectedRows(result))
 			.catch((cause) => {
 				throw toAdapterError("mysql", "deleteExpiredSessions", cause);

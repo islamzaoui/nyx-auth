@@ -8,6 +8,7 @@ import type {
 	DatabaseUser,
 	DatabaseUserUpdate,
 	Nyx,
+	SessionExpiryCutoffs,
 } from "../../src";
 import { AdapterError } from "../../src";
 
@@ -100,11 +101,12 @@ export class MockAdapter implements Adapter<Attributes<Attrs>, Attributes<Attrs>
 		return deleted;
 	}
 
-	async deleteExpiredSessions(olderThan: Date): Promise<number> {
+	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
 		await this.guard("deleteExpiredSessions");
 		let count = 0;
 		for (const [id, session] of this.sessions) {
-			if (session.lastVerifiedAt.getTime() <= olderThan.getTime()) {
+			const { lastVerifiedAt, createdAt } = cutoffs;
+			if ((lastVerifiedAt && session.lastVerifiedAt <= lastVerifiedAt) || (createdAt && session.createdAt <= createdAt)) {
 				this.sessions.delete(id);
 				count++;
 			}

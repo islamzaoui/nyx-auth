@@ -116,6 +116,38 @@ rules, which are case-sensitive in SQLite and PostgreSQL but not in MySQL by
 default. Validate them the same way as before storing them, e.g. by only
 accepting lowercase emails.
 
+## Session expiration
+
+By default, a session expires after 10 days without activity, and using it extends it. Change the duration with `inactivityTimeout`:
+
+```ts
+session: {
+	inactivityTimeout: new TimeSpan(30, "d"),
+	// ...
+}
+```
+
+To make sessions expire at a fixed time after signing in, no matter how much they are used, set `absoluteTimeout` instead:
+
+```ts
+session: {
+	absoluteTimeout: new TimeSpan(12, "h"),
+	// ...
+}
+```
+
+Set both to expire sessions at whichever comes first, e.g. after 30 days without activity, and after 90 days in any case:
+
+```ts
+session: {
+	inactivityTimeout: new TimeSpan(30, "d"),
+	absoluteTimeout: new TimeSpan(90, "d"),
+	// ...
+}
+```
+
+The 10 day inactivity timeout only applies when neither is set. Expiration is computed from the current options, so changing them also applies to existing sessions.
+
 ## TimeSpan
 
 A helper for specifying time durations in configuration options.
@@ -204,19 +236,19 @@ import { type Adapter, AdapterError, type Attributes, type DatabaseSession, type
 
 ### `Adapter`
 
-| Method                                  | Returns                       |
-| --------------------------------------- | ----------------------------- |
-| `insertSession(session)`                | `DatabaseSession`             |
-| `updateSessionbyId(sessionId, session)` | `void`                        |
-| `deleteSessionById(sessionId)`          | `boolean` (deleted?)          |
-| `deleteSessionsByUserId(userId)`        | `boolean` (deleted?)          |
-| `deleteExpiredSessions(olderThan)`      | `number` (deleted count)      |
-| `insertUser(user)`                      | `DatabaseUser`                |
-| `findUserById(userId)`                  | `DatabaseUser` or `null`      |
-| `findUserByUnique(field, value)`        | `DatabaseUser` or `null`      |
-| `updateUserbyId(userId, user)`          | `void`                        |
-| `deleteUserById(userId)`                | `void`                        |
-| `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` |
+| Method                                    | Returns                       |
+| ----------------------------------------- | ----------------------------- |
+| `insertSession(session)`                  | `DatabaseSession`             |
+| `updateSessionbyId(sessionId, session)`   | `void`                        |
+| `deleteSessionById(sessionId)`            | `boolean` (deleted?)          |
+| `deleteSessionsByUserId(userId)`          | `boolean` (deleted?)          |
+| `deleteExpiredSessions(cutoffs)`          | `number` (deleted count)      |
+| `insertUser(user)`                        | `DatabaseUser`                |
+| `findUserById(userId)`                    | `DatabaseUser` or `null`      |
+| `findUserByUnique(field, value)`          | `DatabaseUser` or `null`      |
+| `updateUserbyId(userId, user)`            | `void`                        |
+| `deleteUserById(userId)`                  | `void`                        |
+| `findSessionWithUserById(sessionId)`      | `{ session, user }` or `null` |
 
 ### Type reference
 
@@ -264,6 +296,8 @@ class MyAdapter implements Adapter<Attributes<{ ipAddress: string }>, Attributes
 
 Adapter methods must throw on failure, never return the error. Throw an `AdapterError` with the `operation` name, the underlying `cause` and a `code` (`UNIQUE_VIOLATION`, `FOREIGN_KEY_VIOLATION`, `FIELD_NOT_UNIQUE` or the default `DATABASE_ERROR`), which nyx-auth translates into the `NyxError` thrown to the application.
 
+`deleteExpiredSessions` receives `{ lastVerifiedAt?: Date, createdAt?: Date }`, with a cutoff for each configured timeout. Delete the sessions where either date is at or before its cutoff, and ignore cutoffs that are not set.
+
 `findUserByUnique` receives `id` or the name of an attribute, and must throw `FIELD_NOT_UNIQUE` when that field doesn't uniquely identify a user.
 
 ## API
@@ -275,6 +309,7 @@ Adapter methods must throw on failure, never return the error. Throw an `Adapter
 | `adapter`                       | `Adapter`              | (required)            |
 | `logger`                        | `Logger`               | (none)                |
 | `session.inactivityTimeout`     | `TimeSpan`             | `10 days`             |
+| `session.absoluteTimeout`       | `TimeSpan`             | (none)                |
 | `session.activityCheckInterval` | `TimeSpan`             | `1 hour`              |
 | `session.mapSessionAttributes`  | `(db) => SessionAttrs` | (required)            |
 | `user.createId`                 | `() => string`         | `crypto.randomUUID()` |
@@ -326,7 +361,8 @@ Expired sessions are only deleted when their token is used again, so call
 - **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`)
   cookie**, with a `Max-Age` equal to `session.inactivityTimeout`. After each
   successful validation, set the cookie again to extend its expiration along
-  with the session's. `HttpOnly` keeps scripts from reading the token, which
+  with the session's. With only `session.absoluteTimeout`, use that as the
+  `Max-Age` and only set the cookie when creating the session. `HttpOnly` keeps scripts from reading the token, which
   `localStorage` can't, but neither replaces protecting against XSS. Never put
   the token in URLs or logs.
 - **Implement CSRF protection if the token is in a cookie.** nyx-auth doesn't
@@ -351,6 +387,8 @@ Expired sessions are only deleted when their token is used again, so call
   database internals (driver errors, query details).
 - **Validate session tokens server-side on every request** — the token is the
   only credential; there is no client-side state to trust.
-- `session.inactivityTimeout` and `session.activityCheckInterval` must both be
-  greater than zero, and the check interval must be smaller than the timeout.
+- `session.inactivityTimeout`, `session.absoluteTimeout` and
+  `session.activityCheckInterval` must be greater than zero, and the check
+  interval must be smaller than the inactivity timeout, which must be smaller than
+  the absolute timeout.
   Invalid configurations throw at construction time.

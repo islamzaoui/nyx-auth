@@ -28,10 +28,20 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
 	session: {
 		/**
 		 * How long a session stays valid after its last verified activity.
+		 * Using the session extends it, up to `absoluteTimeout` if it is set.
 		 *
-		 * @defaultValue {@link TimeSpan} of 10 days (`new TimeSpan(10, "d")`)
+		 * @defaultValue {@link TimeSpan} of 10 days (`new TimeSpan(10, "d")`),
+		 * or no inactivity timeout if `absoluteTimeout` is set
 		 */
 		inactivityTimeout?: TimeSpan;
+		/**
+		 * How long a session stays valid after its creation, no matter how
+		 * much it is used. Set `inactivityTimeout` too to also expire unused
+		 * sessions earlier.
+		 *
+		 * @defaultValue `undefined`, sessions in use never expire
+		 */
+		absoluteTimeout?: TimeSpan;
 		/**
 		 * How often the `lastVerifiedAt` column is refreshed during validation.
 		 *
@@ -108,27 +118,34 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 	 * Creates a new nyx-auth instance.
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
-	 * @throws {Error} If `session.inactivityTimeout` or `session.activityCheckInterval` is less than or equal to zero, or if `activityCheckInterval` is greater than or equal to `inactivityTimeout`.
+	 * @throws {Error} If a `session` time span is less than or equal to zero, if `activityCheckInterval` is greater than or equal to `inactivityTimeout`, or if `inactivityTimeout` is greater than or equal to `absoluteTimeout`.
 	 */
 	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs>) {
-		const inactivityTimeout = options.session.inactivityTimeout ?? new TimeSpan(10, "d");
+		const { absoluteTimeout } = options.session;
+		const inactivityTimeout = options.session.inactivityTimeout ?? (absoluteTimeout ? undefined : new TimeSpan(10, "d"));
 		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
 
-		if (inactivityTimeout.milliseconds() <= 0) {
+		if (inactivityTimeout && inactivityTimeout.milliseconds() <= 0) {
 			throw new Error("Nyx: session.inactivityTimeout must be greater than zero");
+		}
+		if (absoluteTimeout && absoluteTimeout.milliseconds() <= 0) {
+			throw new Error("Nyx: session.absoluteTimeout must be greater than zero");
 		}
 		if (activityCheckInterval.milliseconds() <= 0) {
 			throw new Error("Nyx: session.activityCheckInterval must be greater than zero");
 		}
-		if (activityCheckInterval.milliseconds() >= inactivityTimeout.milliseconds()) {
+		if (inactivityTimeout && activityCheckInterval.milliseconds() >= inactivityTimeout.milliseconds()) {
 			throw new Error("Nyx: session.activityCheckInterval must be less than session.inactivityTimeout");
+		}
+		if (inactivityTimeout && absoluteTimeout && inactivityTimeout.milliseconds() >= absoluteTimeout.milliseconds()) {
+			throw new Error("Nyx: session.inactivityTimeout must be less than session.absoluteTimeout");
 		}
 
 		const createId = options.user.createId ?? (() => crypto.randomUUID());
 
 		this.session = new SessionAPI(
 			options.adapter,
-			inactivityTimeout,
+			{ inactivity: inactivityTimeout, absolute: absoluteTimeout },
 			activityCheckInterval,
 			options.session.mapSessionAttributes,
 			options.user.mapUserAttributes,

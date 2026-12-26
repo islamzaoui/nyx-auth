@@ -314,9 +314,35 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 				await adapter.insertSession(sessionRow("boundary", "u2", START));
 				await adapter.insertSession(sessionRow("active", "u1", after(1)));
 
-				expect(await adapter.deleteExpiredSessions(START)).toBe(2);
-				expect(await adapter.deleteExpiredSessions(START)).toBe(0);
+				expect(await adapter.deleteExpiredSessions({ lastVerifiedAt: START })).toBe(2);
+				expect(await adapter.deleteExpiredSessions({ lastVerifiedAt: START })).toBe(0);
 				expect(await findSession("active")).toBeDefined();
+			});
+
+			test("deleteExpiredSessions compares createdAt when only its cutoff is set", async () => {
+				const lastVerifiedAt = after(HOUR_MS);
+				await adapter.insertSession({ ...sessionRow("expired", "u1", lastVerifiedAt), createdAt: START });
+				await adapter.insertSession({ ...sessionRow("active", "u1", lastVerifiedAt), createdAt: after(1) });
+
+				expect(await adapter.deleteExpiredSessions({ createdAt: START })).toBe(1);
+				expect(await findSession("expired")).toBeUndefined();
+				expect(await findSession("active")).toBeDefined();
+			});
+
+			test("deleteExpiredSessions deletes the sessions matching either cutoff", async () => {
+				await adapter.insertSession({ ...sessionRow("inactive", "u1", after(10)), createdAt: after(5) });
+				await adapter.insertSession({ ...sessionRow("old", "u1", after(20)), createdAt: START });
+				await adapter.insertSession({ ...sessionRow("active", "u1", after(20)), createdAt: after(5) });
+
+				expect(await adapter.deleteExpiredSessions({ lastVerifiedAt: after(10), createdAt: START })).toBe(2);
+				expect(await findSession("active")).toBeDefined();
+			});
+
+			test("deleteExpiredSessions deletes nothing without a cutoff", async () => {
+				await adapter.insertSession(sessionRow("s1", "u1"));
+
+				expect(await adapter.deleteExpiredSessions({})).toBe(0);
+				expect(await findSession("s1")).toBeDefined();
 			});
 		});
 
@@ -325,7 +351,7 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 			updateSessionbyId: (a) => a.updateSessionbyId("s1", { lastVerifiedAt: START }),
 			deleteSessionById: (a) => a.deleteSessionById("s1"),
 			deleteSessionsByUserId: (a) => a.deleteSessionsByUserId("u1"),
-			deleteExpiredSessions: (a) => a.deleteExpiredSessions(START),
+			deleteExpiredSessions: (a) => a.deleteExpiredSessions({ lastVerifiedAt: START }),
 			findSessionWithUserById: (a) => a.findSessionWithUserById("s1"),
 			insertUser: (a) => a.insertUser({ id: "u1", attributes: { email: "a@b.c" } }),
 			findUserById: (a) => a.findUserById("u1"),

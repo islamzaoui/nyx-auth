@@ -24,12 +24,23 @@ export interface DatabaseSession<A extends object = object> {
 	userId: string;
 	/** The hash of the session secret, never expose this. */
 	secretHash: Uint8Array;
-	/** When the session was created. */
+	/** When the session was created. Used for expiry with an absolute timeout. */
 	createdAt: Date;
 	/** When the session was last verified. Used for inactivity-based expiry. */
 	lastVerifiedAt: Date;
 	/** Custom attributes stored alongside the base columns. */
 	attributes: A;
+}
+
+/**
+ * The dates at or before which sessions are expired. A session is expired
+ * when it matches any of the cutoffs that are set.
+ */
+export interface SessionExpiryCutoffs {
+	/** Set when an inactivity timeout is configured. */
+	lastVerifiedAt?: Date;
+	/** Set when an absolute timeout is configured. */
+	createdAt?: Date;
 }
 
 /**
@@ -161,19 +172,18 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	deleteSessionsByUserId(userId: string): Promise<boolean>;
 
 	/**
-	 * Deletes every session last verified at or before `olderThan`.
+	 * Deletes every session whose `lastVerifiedAt` or `createdAt` is at or before
+	 * its cutoff. Cutoffs that are not set match no session.
 	 *
 	 * Used by {@link SessionAPI#invalidateExpiredSessions} to clean up
-	 * sessions that have exceeded the inactivity timeout, since expired
-	 * sessions are otherwise only deleted lazily when their token is
-	 * re-presented.
+	 * sessions that have exceeded their timeout, since expired sessions are
+	 * otherwise only deleted lazily when their token is re-presented.
 	 *
-	 * @param olderThan - Sessions whose `lastVerifiedAt` is at or before this
-	 * date are deleted.
+	 * @param cutoffs - The cutoff of each date, see {@link SessionExpiryCutoffs}.
 	 * @returns The number of sessions deleted.
 	 * @throws {AdapterError} If the operation fails.
 	 */
-	deleteExpiredSessions(olderThan: Date): Promise<number>;
+	deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number>;
 
 	/**
 	 * Inserts a user and returns the stored row.
