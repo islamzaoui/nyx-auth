@@ -23,6 +23,7 @@
         "@nyx-auth/drizzle-adapter": "workspace:*",
         "drizzle-orm": "catalog:",
         "hono": "5.0.5",
+        "hono-rate-limiter": "0.5.5",
         "zod": "4.6.7",
       },
       "devDependencies": {
@@ -377,6 +378,8 @@
     "hono": ["hono@5.0.5", "", {}, "sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw=="],
 
     "hono-bun": ["hono-bun@workspace:examples/hono-drizzle"],
+
+    "hono-rate-limiter": ["hono-rate-limiter@0.5.5", "", { "peerDependencies": { "hono": "^4.10.8 || ^5.0.0", "unstorage": "^1.17.3" }, "optionalPeers": ["unstorage"] }, "sha512-ukmCVpYmc70QNetah5FzMoHRVEp9JvqqpONm1G1GycWdvQ4q6vl0r53S5HTkNlIcue/On/u3FY6k/0+pWwPfzA=="],
 
     "husky": ["husky@9.1.7", "", { "bin": { "husky": "bin.js" } }, "sha512-5gs5ytaNjBrh5Ow3zrvdUUY+0VxIuWVL4i9irt6friV+BqdCfmV11CQTWMiBYWHbXhco+J1kHfTOUkePhCDvMA=="],
 

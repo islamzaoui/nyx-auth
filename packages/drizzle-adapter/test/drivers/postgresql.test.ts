@@ -1,5 +1,7 @@
+import { expect, test } from "bun:test";
+
 import { PGlite } from "@electric-sql/pglite";
-import { bytea, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { bytea, pgSchema, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
 
 import { DrizzleAdapter } from "../../src";
@@ -72,3 +74,19 @@ async function open(): Promise<TestDatabase> {
 }
 
 testDriver("postgresql", open);
+
+test("postgresql driver joins same-named tables in different schemas", async () => {
+	const users = pgSchema("a").table("entries", { id: text("id").primaryKey() });
+	const sessions = pgSchema("b").table("entries", { ...baseColumns, secretHash: bytea("secret_hash").notNull() });
+	const client = await PGlite.create();
+	await client.exec(`CREATE SCHEMA a; CREATE SCHEMA b; CREATE TABLE a.entries (id TEXT PRIMARY KEY); ${createSessionsSql("b.entries")}`);
+	const adapter = DrizzleAdapter.postgres({ db: drizzle({ client }), tables: { sessions, users } });
+
+	const now = new Date();
+	await adapter.insertUser({ id: "u1", attributes: {} });
+	await adapter.insertSession({ id: "s1", userId: "u1", secretHash: new Uint8Array(32), createdAt: now, lastVerifiedAt: now, attributes: {} });
+
+	expect(await adapter.findSessionWithUserById("s1")).toMatchObject({ session: { id: "s1", userId: "u1" }, user: { id: "u1" } });
+	expect(await adapter.deleteSessionById("s1")).toBe(true);
+	await client.close();
+});

@@ -1,13 +1,28 @@
-export function generateSessionId(): string {
-	const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
-	const bytes = new Uint8Array(32);
+// 32 characters without l, o, 0 and 1, so each one encodes 5 bits.
+const ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
+
+function generateRandomString(length: number): string {
+	const bytes = new Uint8Array(length);
 	crypto.getRandomValues(bytes);
 
-	let id = "";
+	let result = "";
 	for (const b of bytes) {
-		id += alphabet[b >> 3];
+		result += ALPHABET[b >> 3];
 	}
-	return id;
+	return result;
+}
+
+/** Generates a session id with 160 bits of entropy. */
+export function generateSessionId(): string {
+	return generateRandomString(32);
+}
+
+/**
+ * Generates a session secret with 260 bits of entropy: the shortest that
+ * reaches the 256 bits of the SHA-256 hash it is stored as.
+ */
+export function generateSessionSecret(): string {
+	return generateRandomString(52);
 }
 
 export async function hashSecret(secret: string): Promise<Uint8Array> {

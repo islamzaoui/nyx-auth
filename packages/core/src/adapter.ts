@@ -161,7 +161,7 @@ export interface Adapter<A extends Attributes = Attributes, UA extends Attribute
 	deleteSessionsByUserId(userId: string): Promise<boolean>;
 
 	/**
-	 * Deletes every session last verified before `olderThan`.
+	 * Deletes every session last verified at or before `olderThan`.
 	 *
 	 * Used by {@link SessionAPI#invalidateExpiredSessions} to clean up
 	 * sessions that have exceeded the inactivity timeout, since expired

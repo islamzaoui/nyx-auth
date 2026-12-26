@@ -80,9 +80,9 @@ const nyx = new Nyx({
 
 ### Table names
 
-The session and user tables must have **distinct names** — the adapter joins them
-in a single query, where same-named tables (e.g. in different schemas) would be
-ambiguous, so they are rejected at construction.
+The session and user tables must be **two different tables**. Passing the same table
+for both is rejected at construction. They can share a name if they are in different
+schemas.
 
 ### Driver support
 
@@ -117,7 +117,16 @@ export const sessions = sqliteTable("sessions", {
 
 The `onDelete: "cascade"` reference is important: sessions whose user row was
 deleted without cascading can never validate (the join finds no user) and are
-not cleaned up automatically — they'd accumulate as orphaned rows.
+not cleaned up until `nyx.session.invalidateExpiredSessions` removes them.
+`nyx.user.delete` doesn't depend on it, as it deletes the sessions first.
+
+SQLite only enforces foreign keys, including cascades, when they are enabled on
+the connection. Some drivers, such as `bun:sqlite`, leave them off, so enable them
+when connecting:
+
+```ts
+db.$client.run("PRAGMA foreign_keys = ON"); // bun:sqlite
+```
 
 ### User table (SQLite example)
 
@@ -156,7 +165,7 @@ For PostgreSQL and MySQL, use the corresponding column types from `drizzle-orm/p
 
 ### Recommended indexes
 
-Index the session table's `userId` column — it is used to delete all of a user's sessions and to join sessions with users, so leaving it unindexed causes a table scan on every `validateToken` call and every sign-out:
+Index the session table's `userId` column — it is used to delete all of a user's sessions, so without an index `nyx.session.invalidateAll`, `nyx.user.delete` and cascading deletes scan the whole table. `validateToken` and `invalidate` look rows up by primary key and don't need it. MySQL (InnoDB) already creates this index for the foreign key:
 
 ```ts
 import { index, sqliteTable } from "drizzle-orm/sqlite-core";
@@ -170,7 +179,7 @@ sqliteTable(
 );
 ```
 
-Also index the session table's `lastVerifiedAt` column if you use `nyx.session.invalidateExpiredSessions` — the sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans and locks the whole table on every run.
+Also index the session table's `lastVerifiedAt` column if you use `nyx.session.invalidateExpiredSessions` — the sweep deletes rows with `lastVerifiedAt <= cutoff`, and without an index it scans the whole table on every run. Depending on the database, it can also lock more rows than it deletes.
 
 ## Type inference
 

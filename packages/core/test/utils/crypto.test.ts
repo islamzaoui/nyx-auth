@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { constantTimeEqual, generateSessionId, hashSecret } from "../../src/utils/crypto";
+import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "../../src/utils/crypto";
 
 const ALPHABET = new Set("abcdefghijkmnpqrstuvwxyz23456789".split(""));
 
@@ -39,6 +39,14 @@ describe("generateSessionId", () => {
 			expect(count).toBeGreaterThan(expected * 0.9);
 			expect(count).toBeLessThan(expected * 1.1);
 		}
+	});
+});
+
+describe("generateSessionSecret", () => {
+	test("has at least 256 bits of entropy", () => {
+		const secret = generateSessionSecret();
+		expect(secret.length * Math.log2(ALPHABET.size)).toBeGreaterThanOrEqual(256);
+		expect([...secret].every((char) => ALPHABET.has(char))).toBe(true);
 	});
 });
 

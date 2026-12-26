@@ -14,7 +14,7 @@ const { sessions, users } = await import("@/lib/db/schema");
 export const { nyx } = await import("@/lib/nyx");
 process.chdir(cwd);
 
-export { sessions };
+export { sessions, users };
 
 export const PASSWORD = "Passw0rd!";
 const IP_ADDRESS = "203.0.113.7";
@@ -37,8 +37,8 @@ interface TestResponse {
 	json(): Promise<unknown>;
 }
 
-function withHeaders(cookie?: string) {
-	return { headers: { "user-agent": USER_AGENT, ...(cookie && { cookie }) } };
+function withHeaders(cookie?: string, secFetchSite: string | null = "same-origin") {
+	return { headers: { "user-agent": USER_AGENT, ...(cookie && { cookie }), ...(secFetchSite && { "sec-fetch-site": secFetchSite }) } };
 }
 
 export function postSignUp(json: { email: string; password: string; confirmPassword: string }): Promise<TestResponse> {
@@ -49,8 +49,8 @@ export function postSignIn(json: { email: string; password: string }): Promise<T
 	return client.auth["sign-in"].$post({ json }, withHeaders());
 }
 
-export function postSignOut(cookie?: string): Promise<TestResponse> {
-	return client.auth["sign-out"].$post({}, withHeaders(cookie));
+export function postSignOut(cookie?: string, secFetchSite?: string | null): Promise<TestResponse> {
+	return client.auth["sign-out"].$post({}, withHeaders(cookie, secFetchSite));
 }
 
 export function getSession(cookie?: string): Promise<TestResponse> {

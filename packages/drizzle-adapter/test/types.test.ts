@@ -121,6 +121,6 @@ describe("DrizzleAdapter types", () => {
 		}));
 
 		// @ts-expect-error -- the db is never reached
-		expect(() => DrizzleAdapter.sqlite({ db: undefined, tables: { sessions, users: sqliteUsers } })).toThrow("must have distinct names");
+		expect(() => DrizzleAdapter.sqlite({ db: undefined, tables: { sessions, users: sqliteUsers } })).toThrow("must be different tables");
 	});
 });

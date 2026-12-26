@@ -8,7 +8,7 @@ import { expectResult, MockAdapter } from "../utils/mock-adapter";
 const BASE_TIME = new Date("2026-01-01T00:00:00.000Z");
 const INACTIVITY_TIMEOUT = new TimeSpan(10, "m");
 const ACTIVITY_CHECK_INTERVAL = new TimeSpan(1, "m");
-const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{32}\.[a-kmnp-z2-9]{32}$/;
+const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{32}\.[a-kmnp-z2-9]{52}$/;
 
 let nowMs = BASE_TIME.getTime();
 const now = () => new Date(nowMs);
@@ -108,6 +108,18 @@ describe("nyx.session.validateToken", () => {
 			lastVerifiedAt: BASE_TIME,
 			user: { id: "user-1", email: "a@b.c" },
 		});
+	});
+
+	test("accepts the 32 character secrets of older versions", async () => {
+		const adapter = new MockAdapter();
+		await seedUser(adapter);
+		const nyx = createNyx(adapter);
+
+		const id = "a".repeat(32);
+		const secret = "b".repeat(32);
+		await adapter.insertSession({ ...makeSession(id, "user-1", nowMs), secretHash: await hashSecret(secret) });
+
+		expect(await nyx.session.validateToken(`${id}.${secret}`)).toMatchObject({ id });
 	});
 
 	test("returns null for a malformed token without hitting the adapter", async () => {

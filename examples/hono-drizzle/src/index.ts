@@ -2,39 +2,39 @@ import { getConnInfo } from "@hono/bun";
 import { NyxError } from "@nyx-auth/core";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { deleteCookie, setCookie } from "hono/cookie";
+import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
 
 import { nyx } from "@/lib/nyx";
+import { hashPassword, verifyPassword } from "@/lib/password";
 import { loginSchema, registerSchema } from "@/lib/schema";
-import { auth, SESSION_COOKIE } from "@/middlewares/auth";
+import { deleteSessionCookie, getSessionCookie, setSessionCookie } from "@/lib/session-cookie";
+import { auth } from "@/middlewares/auth";
+import { signInRateLimit, signUpRateLimit } from "@/middlewares/rate-limit";
 import { requireAuth } from "@/middlewares/require-auth";
 import { validator } from "@/middlewares/validator";
 
-// Verified against when the email is unknown, so sign-in takes the same time
-// whether or not the account exists.
-const DUMMY_PASSWORD_HASH = await Bun.password.hash(crypto.randomUUID());
+// Verified against when the email is unknown, so the response time of sign-in
+// doesn't make it obvious. Sign-up still tells whether an email is taken.
+const DUMMY_PASSWORD_HASH = await hashPassword(crypto.randomUUID());
 
 const INTERNAL_ERROR = { code: "INTERNAL_ERROR", message: "Something went wrong" } as const;
 
 async function createSession(c: Context, userId: string) {
-	const connInfo = getConnInfo(c);
 	const result = await nyx.session.create(userId, {
-		ipAddress: connInfo.remote.address ?? "unknown",
+		ipAddress: getConnInfo(c).remote.address ?? "unknown",
 		userAgent: c.req.header("user-agent") ?? "unknown",
 	});
 
-	setCookie(c, SESSION_COOKIE, result.token, {
-		httpOnly: true,
-		secure: true,
-		sameSite: "Lax",
-		path: "/",
-	});
+	setSessionCookie(c, result.token);
 	return result.value;
 }
 
 const app = new Hono()
-	.post("/auth/sign-up", validator("json", registerSchema), async (c) => {
+	// Skips JSON requests, which browsers don't send to other origins without
+	// permission through CORS. `SameSite` alone would allow the app's subdomains.
+	.use(csrf())
+	.post("/auth/sign-up", validator("json", registerSchema), signUpRateLimit, async (c) => {
 		const { email, password } = c.req.valid("json");
 		const emailTaken = { code: "EMAIL_TAKEN", message: "An account with this email already exists" } as const;
 
@@ -42,7 +42,7 @@ const app = new Hono()
 			return c.json(emailTaken, 409);
 		}
 
-		const passwordHash = await Bun.password.hash(password);
+		const passwordHash = await hashPassword(password);
 		try {
 			const user = await nyx.user.create({ email, passwordHash });
 			const session = await createSession(c, user.id);
@@ -56,12 +56,12 @@ const app = new Hono()
 			throw error;
 		}
 	})
-	.post("/auth/sign-in", validator("json", loginSchema), async (c) => {
+	.post("/auth/sign-in", validator("json", loginSchema), signInRateLimit, async (c) => {
 		const { email, password } = c.req.valid("json");
 
 		// `raw` includes the password hash, which must not leave this handler
 		const account = await nyx.user.raw.findUnique("email", email);
-		const validPassword = await Bun.password.verify(password, account?.passwordHash ?? DUMMY_PASSWORD_HASH);
+		const validPassword = await verifyPassword(password, account?.passwordHash ?? DUMMY_PASSWORD_HASH);
 		if (!account || !validPassword) {
 			return c.json({ code: "INVALID_CREDENTIALS", message: "Invalid email or password" }, 401);
 		}
@@ -70,12 +70,15 @@ const app = new Hono()
 
 		return c.json({ session }, 200);
 	})
-	.post("/auth/sign-out", auth, async (c) => {
-		if (c.var.session) {
-			await nyx.session.invalidate(c.var.session.id);
+	.post("/auth/sign-out", async (c) => {
+		// Not through `auth`, which would renew the cookie deleted here
+		const token = getSessionCookie(c);
+		const session = token ? await nyx.session.validateToken(token) : null;
+		if (session) {
+			await nyx.session.invalidate(session.id);
 		}
 
-		deleteCookie(c, SESSION_COOKIE, { path: "/" });
+		deleteSessionCookie(c);
 		return c.body(null, 204);
 	})
 	.get("/auth/session", auth, requireAuth, (c) => c.json({ session: c.var.session }, 200));

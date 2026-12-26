@@ -1,7 +1,7 @@
 # Nyx Auth
 
 > [!IMPORTANT]  
-> Nyx currently is just a reimplementation of [lucia](https://github.com/lucia-auth/lucia/tree/v3) with a few personal modifications. The API is not stable and may change in the future. Use at your own risk.
+> Nyx implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts) behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3), with a few personal modifications. The API is not stable and may change in the future. Use at your own risk.
 
 ## Packages
 
@@ -16,8 +16,8 @@
 
 ## Acknowledgements
 
-- [Pilcrow](https://auth.pilcrowonpaper.com)
-- [Lucia](https://lucia-auth.com/sessions/overview)
+- [Pilcrow's auth book](https://auth.pilcrowonpaper.com)
+- [Lucia](https://lucia-auth.com)
 
 ## License
 

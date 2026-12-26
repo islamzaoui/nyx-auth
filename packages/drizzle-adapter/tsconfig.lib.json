@@ -1,7 +1,8 @@
 {
 	"extends": "../../shared/tsconfig/tsconfig.base.json",
 	"compilerOptions": {
-		"types": ["bun"],
+		"tsBuildInfoFile": "./node_modules/.tmp/tsconfig.lib.tsbuildinfo",
+		"lib": ["ESNext", "WebWorker"],
 		"declaration": true,
 		"isolatedDeclarations": true
 	},

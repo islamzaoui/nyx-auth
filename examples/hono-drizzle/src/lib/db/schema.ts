@@ -8,7 +8,7 @@ export const users = snakeCase.table("users", (t) => ({
 		.primaryKey()
 		.$default(() => crypto.randomUUID()),
 	// Additional user attributes
-	// Normalize (trim + lowercase) before writing or querying: the unique constraint is case-sensitive
+	// The unique constraint is case-sensitive, so only lowercase emails are accepted (see `emailSchema`)
 	email: t.text().notNull().unique(),
 	passwordHash: t.text().notNull(),
 	createdAt: t

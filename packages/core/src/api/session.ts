@@ -5,9 +5,10 @@ import type { TimeSpan } from "../time-span";
 import type { MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
 import { toNyxUser } from "../types";
 import { stripSessionReservedAttributes } from "../utils/attributes";
-import { constantTimeEqual, generateSessionId, hashSecret } from "../utils/crypto";
+import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "../utils/crypto";
 import type { UserAPI } from "./user";
 
+// Looser than the tokens created now, so those from versions with other lengths stay valid.
 const SESSION_TOKEN_PATTERN = /^[a-kmnp-z2-9]{20,64}\.[a-kmnp-z2-9]{20,64}$/;
 
 // Fixed hash used to equalize the timing of `validateToken` between the
@@ -74,6 +75,7 @@ export class SessionAPI<
 	 * 	secure: true,
 	 * 	sameSite: "Lax",
 	 * 	path: "/",
+	 * 	maxAge: 60 * 60 * 24 * 10, // same as `session.inactivityTimeout`
 	 * });
 	 * ```
 	 *
@@ -93,7 +95,7 @@ export class SessionAPI<
 			const now = this.now();
 
 			const id = generateSessionId();
-			const secret = generateSessionId();
+			const secret = generateSessionSecret();
 			const secretHash = await hashSecret(secret);
 
 			const token = `${id}.${secret}`;

@@ -10,7 +10,7 @@
  * ### Installation
  *
  * ```sh
- * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm
+ * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.4
  * ```
  *
  * ### SQLite example
@@ -38,7 +38,7 @@
  */
 import type { Adapter, Attributes } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
-import { getTableName } from "drizzle-orm";
+import { getTableName, getTableUniqueName } from "drizzle-orm";
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
 import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
@@ -85,13 +85,13 @@ export const DrizzleAdapter = {
 	 *
 	 * @param config - The database instance and session/user tables.
 	 * @returns An adapter typed to the tables' attributes.
-	 * @throws {Error} If both tables have the same name.
+	 * @throws {Error} If both are the same table.
 	 */
 	sqlite<S extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
 		db: SQLiteAsyncDatabase<any, any, any>;
 		tables: { sessions: S; users: U };
 	}): TablesAdapter<S, U> {
-		assertDistinctNames(config.tables);
+		assertDistinctTables(config.tables);
 		return createSQLiteAdapter(config.db, config.tables.sessions, config.tables.users);
 	},
 
@@ -100,13 +100,13 @@ export const DrizzleAdapter = {
 	 *
 	 * @param config - The database instance and session/user tables.
 	 * @returns An adapter typed to the tables' attributes.
-	 * @throws {Error} If both tables have the same name.
+	 * @throws {Error} If both are the same table.
 	 */
 	postgres<S extends PgSessionTable, U extends PgUserTable>(config: {
 		db: PgAsyncDatabase<any, any>;
 		tables: { sessions: S; users: U };
 	}): TablesAdapter<S, U> {
-		assertDistinctNames(config.tables);
+		assertDistinctTables(config.tables);
 		return createPostgresAdapter(config.db, config.tables.sessions, config.tables.users);
 	},
 
@@ -115,22 +115,20 @@ export const DrizzleAdapter = {
 	 *
 	 * @param config - The database instance and session/user tables.
 	 * @returns An adapter typed to the tables' attributes.
-	 * @throws {Error} If both tables have the same name.
+	 * @throws {Error} If both are the same table.
 	 */
 	mysql<S extends MySQLSessionTable, U extends MySQLUserTable>(config: {
 		db: MySqlAsyncDatabase<any, any>;
 		tables: { sessions: S; users: U };
 	}): TablesAdapter<S, U> {
-		assertDistinctNames(config.tables);
+		assertDistinctTables(config.tables);
 		return createMySQLAdapter(config.db, config.tables.sessions, config.tables.users);
 	},
 };
 
-// The tables are joined in a single query, where same-named tables (e.g. in
-// different schemas) would make the column references ambiguous.
-function assertDistinctNames(tables: { sessions: Table; users: Table }): void {
-	const name = getTableName(tables.sessions);
-	if (name === getTableName(tables.users)) {
-		throw new Error(`DrizzleAdapter: sessions and users tables must have distinct names, both are named "${name}"`);
+// Compared with their schemas, since same-named tables in different schemas can be joined.
+function assertDistinctTables(tables: { sessions: Table; users: Table }): void {
+	if (getTableUniqueName(tables.sessions) === getTableUniqueName(tables.users)) {
+		throw new Error(`DrizzleAdapter: sessions and users must be different tables, both are "${getTableName(tables.sessions)}"`);
 	}
 }

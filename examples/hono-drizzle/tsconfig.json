@@ -1,6 +1,7 @@
 {
 	"extends": "@nyx-auth/tsconfig/base",
 	"compilerOptions": {
+		"tsBuildInfoFile": "./node_modules/.tmp/tsconfig.tsbuildinfo",
 		"types": ["bun"],
 		"jsx": "react-jsx",
 		"jsxImportSource": "hono/jsx",

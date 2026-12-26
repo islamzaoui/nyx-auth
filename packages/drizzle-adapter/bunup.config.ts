@@ -6,5 +6,6 @@ export default defineConfig({
 	format: "esm",
 	target: "browser",
 	dts: true,
+	sourcemap: "linked",
 	exports: true,
 });

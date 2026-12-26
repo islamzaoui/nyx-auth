@@ -1,7 +1,7 @@
 # @nyx-auth/core
 
 > [!IMPORTANT]  
-> Nyx currently is just a reimplementation of [lucia](https://github.com/lucia-auth/lucia/tree/v3) with a few personal modifications. The API is not stable and may change in the future. Use at your own risk.
+> Nyx implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts) behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3), with a few personal modifications. The API is not stable and may change in the future. Use at your own risk.
 
 The core library for nyx-auth. Provides session management and user management via a namespaced API.
 
@@ -111,8 +111,10 @@ Never send a raw user to a client.
 `findUnique` autocompletes every user field and infers the type of its value.
 Types can't tell which columns are unique, so the adapter checks that at
 runtime: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`
-on the first call. Values are compared as is, so normalize them (e.g.
-lowercase emails) the same way you do before storing them.
+on the first call. Values are passed to the database as is and compared by its
+rules, which are case-sensitive in SQLite and PostgreSQL but not in MySQL by
+default. Validate them the same way as before storing them, e.g. by only
+accepting lowercase emails.
 
 ## TimeSpan
 
@@ -270,10 +272,14 @@ deterministically instead of sleeping against the real clock.
 | `validateToken(token)`                    | `NyxSession` or `null`         |
 | `invalidate(id)`                          | `boolean` (deleted?)           |
 | `invalidateAll(userId)`                   | `boolean` (deleted?)           |
+| `invalidateExpiredSessions()`             | `number` (deleted count)       |
 | `updateAttributes(sessionId, attributes)` | `void`                         |
 
 `create` fetches the user before storing the session, and throws a `NyxError` with
 the code `USER_NOT_FOUND` if it does not exist.
+
+Expired sessions are only deleted when their token is used again, so call
+`invalidateExpiredSessions` regularly (e.g. from a cron job) to remove the rest.
 
 ### `nyx.user`
 
@@ -302,19 +308,29 @@ the code `USER_NOT_FOUND` if it does not exist.
 - **Only `validateToken` authorizes.** Session IDs are not secrets — never
   gate access with anything else.
 - **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`)
-  cookie** and never in `localStorage`, URLs, or logs. Read the token from the
-  cookie on each request, validate it, and set a new cookie when the session
-  is refreshed.
-- **Invalidate sessions on credential changes.** Call `invalidateAll(userId)`
-  when a user changes their password, email, or when you suspect compromise.
-  Also call it on privilege escalation if you want to force re-authentication.
+  cookie**, with a `Max-Age` equal to `session.inactivityTimeout`. After each
+  successful validation, set the cookie again to extend its expiration along
+  with the session's. `HttpOnly` keeps scripts from reading the token, which
+  `localStorage` can't, but neither replaces protecting against XSS. Never put
+  the token in URLs or logs.
+- **Implement CSRF protection if the token is in a cookie.** nyx-auth doesn't
+  see your requests, so it can't do this for you, and `SameSite` alone doesn't
+  cover requests from your subdomains. Never change state on `GET`, and reject
+  other requests whose `Sec-Fetch-Site` header is missing or not `same-origin`.
+  See the [CSRF page](https://auth.pilcrowonpaper.com/csrf) of the auth book.
+- **Offer to sign out everywhere.** Call `invalidateAll(userId)` when you
+  suspect compromise, and consider asking users whether to do so after they
+  change their password. If you always do it, tell them.
+- **Verify the user's identity before they invalidate a specific session.**
+  Otherwise, someone with a stolen token can keep signing out the owner.
 - **Mappers are required.** The attribute mappers define exactly what your
   app sees — only map the fields your app needs, and keep `passwordHash`,
   TOTP secrets, provider tokens, etc. out of the mapped shape. Read those
   through `nyx.user.raw`, and never send its results to a client.
-- **Delete the user's sessions when deleting a user.** `validateToken` fails
-  closed for orphaned sessions (the join finds no user), but add
-  `ON DELETE CASCADE` to the sessions table so rows don't accumulate.
+- **Delete users with `nyx.user.delete`,** which deletes their sessions first.
+  For users deleted any other way, add `ON DELETE CASCADE` to the sessions
+  table. `validateToken` rejects orphaned sessions (the join finds no user), but
+  their rows would stay until `invalidateExpiredSessions` removes them.
 - **Don't serialize `NyxError.cause` to clients.** It can contain
   database internals (driver errors, query details).
 - **Validate session tokens server-side on every request** — the token is the

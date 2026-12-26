@@ -5,6 +5,9 @@ import { migrate } from "drizzle-orm/bun-sqlite/migrator";
 
 const db = drizzle(":memory:");
 
+// SQLite ignores foreign keys, including `onDelete`, unless enabled per connection
+db.$client.run("PRAGMA foreign_keys = ON");
+
 try {
 	migrate(db, { migrationsFolder: path.join(process.cwd(), "migrations") });
 } catch (error) {
