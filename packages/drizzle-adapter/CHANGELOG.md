@@ -1,3 +1,20 @@
+## @nyx-auth/drizzle-adapter@0.4.0
+
+### Minor Changes
+
+- breaking: replace `DrizzleAdapter` with one entry point per database and require drizzle-orm `1.0.0-rc.6` ([#14](https://github.com/islamzaoui/nyx-auth/pull/14))
+
+  The root `@nyx-auth/drizzle-adapter` import is removed, so that apps only bundle the code of the database they use. The arguments are unchanged:
+  - `DrizzleAdapter.sqlite` is now `sqliteAdapter` from `@nyx-auth/drizzle-adapter/sqlite`
+  - `DrizzleAdapter.postgres` is now `postgresAdapter` from `@nyx-auth/drizzle-adapter/postgres`
+  - `DrizzleAdapter.mysql` is now `mysqlAdapter` from `@nyx-auth/drizzle-adapter/mysql`
+
+  The table types, such as `SQLiteSessionTable`, are exported from the same entry points.
+
+  Update `drizzle-orm` to exactly `1.0.0-rc.6`, and `@nyx-auth/core` along with this package.
+
+  The adapter also supports `nyx.user.findUnique` on the unique columns of your users table, and session and user tables with the same name in different schemas.
+
 ## @nyx-auth/drizzle-adapter@0.3.1
 
 ### Fixed attribute nullability inference
