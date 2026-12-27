@@ -1,8 +1,9 @@
-import type { Adapter } from "../adapter/adapter";
 import type { Attributes } from "../adapter/models";
+import type { Store } from "../adapter/store";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
 import type { NyxUser, UserField, UserFieldValue } from "../types";
+import type { UserNormalizer } from "./normalize";
 import { toNyxUser } from "./to-nyx-user";
 
 /**
@@ -16,10 +17,12 @@ import { toNyxUser } from "./to-nyx-user";
  * @typeParam UA - User {@link Attributes} of the adapter.
  */
 export class RawUserAPI<UA extends Attributes> {
-	private readonly adapter: Adapter<Attributes, UA>;
+	private readonly store: Store;
+	private readonly normalizer: UserNormalizer;
 
-	constructor(adapter: Adapter<Attributes, UA>) {
-		this.adapter = adapter;
+	constructor(store: Store, normalizer: UserNormalizer) {
+		this.store = store;
+		this.normalizer = normalizer;
 	}
 
 	/**
@@ -31,8 +34,8 @@ export class RawUserAPI<UA extends Attributes> {
 	 */
 	async get(id: string): Promise<NyxUser<UA["select"]> | null> {
 		try {
-			const user = await this.adapter.findUserById(id);
-			return user && toNyxUser(user, (attributes) => attributes);
+			const user = await this.store.users.findUnique({ where: { id } });
+			return user && toNyxUser(user, (attributes: UA["select"]) => attributes);
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -51,7 +54,8 @@ export class RawUserAPI<UA extends Attributes> {
 	 * ```
 	 *
 	 * @param field - The name of a unique field.
-	 * @param value - The value to look for, compared as is.
+	 * @param value - The value to look for, compared as is after applying
+	 * `user.normalize`.
 	 * @returns The unmapped user, or `null` if no user has that value.
 	 * @throws {NyxError} If the operation fails, with the code
 	 * `FIELD_NOT_UNIQUE` if the field is not unique.
@@ -61,8 +65,8 @@ export class RawUserAPI<UA extends Attributes> {
 		value: UserFieldValue<UA["select"], Field>
 	): Promise<NyxUser<UA["select"]> | null> {
 		try {
-			const user = await this.adapter.findUserByUnique(field, value);
-			return user && toNyxUser(user, (attributes) => attributes);
+			const user = await this.store.users.findUnique({ where: { [field]: this.normalizer.value(field, value) } });
+			return user && toNyxUser(user, (attributes: UA["select"]) => attributes);
 		} catch (cause) {
 			throw toNyxError(cause, { FIELD_NOT_UNIQUE: "FIELD_NOT_UNIQUE" });
 		}

@@ -5,10 +5,14 @@ import type { Adapter } from "./adapter";
  *
  * - `UNIQUE_VIOLATION`: a unique column already holds the value.
  * - `FOREIGN_KEY_VIOLATION`: a referenced row does not exist or is still in use.
- * - `FIELD_NOT_UNIQUE`: the field of a unique lookup is not a unique column.
+ * - `FIELD_NOT_UNIQUE`: the columns of a unique lookup are not a unique key.
+ *   Thrown by nyx-auth itself, from what `describe` returns.
+ * - `INVALID_QUERY`: nyx-auth or a plugin called a query with wrong arguments.
+ * - `CONFLICT`: concurrent changes got in the way, e.g. with a deadlock, and
+ *   nothing was saved. Adapters should try again before throwing it.
  * - `DATABASE_ERROR`: any other failure.
  */
-export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "FIELD_NOT_UNIQUE" | "DATABASE_ERROR";
+export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "FIELD_NOT_UNIQUE" | "INVALID_QUERY" | "CONFLICT" | "DATABASE_ERROR";
 
 /**
  * Error thrown by {@link Adapter} methods when a database operation fails.
@@ -18,7 +22,7 @@ export type AdapterErrorCode = "UNIQUE_VIOLATION" | "FOREIGN_KEY_VIOLATION" | "F
  */
 export class AdapterError extends Error {
 	override readonly name = "AdapterError";
-	/** The adapter method that failed. */
+	/** The operation that failed, e.g. `users.insert`. */
 	readonly operation: string;
 	/** The reason the operation failed. */
 	readonly code: AdapterErrorCode;

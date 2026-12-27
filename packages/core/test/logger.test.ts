@@ -68,18 +68,18 @@ describe("logger", () => {
 	test("warns when refreshing lastVerifiedAt fails", async () => {
 		const nyx = createNyx(recorder);
 		const { token, value } = await nyx.session.create("user-1", {});
-		adapter.fail("updateSessionbyId");
+		adapter.fail("sessions.update");
 		advance(new TimeSpan(2, "m"));
 
 		expect(await nyx.session.validateToken(token)).not.toBeNull();
 		expect(entries).toEqual([["warn", expect.stringContaining(`failed to refresh lastVerifiedAt (session ${value.id})`)]]);
-		expect(entries[0]?.[1]).toContain("mock failure for updateSessionbyId");
+		expect(entries[0]?.[1]).toContain("mock failure for sessions.update");
 	});
 
 	test("warns when deleting an expired session fails", async () => {
 		const nyx = createNyx(recorder);
 		const { token, value } = await nyx.session.create("user-1", {});
-		adapter.fail("deleteSessionById");
+		adapter.fail("sessions.delete");
 		advance(new TimeSpan(11, "m"));
 
 		expect(await nyx.session.validateToken(token)).toBeNull();
@@ -87,7 +87,7 @@ describe("logger", () => {
 			["warn", expect.stringContaining(`failed to delete an expired session (session ${value.id})`)],
 			["debug", expect.stringContaining("session expired")],
 		]);
-		expect(entries[0]?.[1]).toContain("mock failure for deleteSessionById");
+		expect(entries[0]?.[1]).toContain("mock failure for sessions.delete");
 	});
 
 	test("a throwing logger does not change the result", async () => {
@@ -96,7 +96,7 @@ describe("logger", () => {
 		};
 		const nyx = createNyx({ debug: fail, warn: fail });
 		const { token } = await nyx.session.create("user-1", {});
-		adapter.fail("updateSessionbyId");
+		adapter.fail("sessions.update");
 		advance(new TimeSpan(2, "m"));
 
 		expect(await nyx.session.validateToken("nope")).toBeNull();

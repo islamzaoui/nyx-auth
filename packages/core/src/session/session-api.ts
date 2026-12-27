@@ -1,5 +1,6 @@
-import type { Adapter } from "../adapter/adapter";
-import type { Attributes, DatabaseSession, DatabaseUser } from "../adapter/models";
+import { AdapterError } from "../adapter/error";
+import type { Attributes, SessionColumns, UserColumns } from "../adapter/models";
+import { type Store, sessionAttributes } from "../adapter/store";
 import { NyxError, toNyxError } from "../errors";
 import { describeError, type Logger } from "../logger";
 import type { Nyx, NyxOptions } from "../nyx";
@@ -46,7 +47,7 @@ export class SessionAPI<
 	SessionAttrs extends MappedSessionAttributes,
 	UserAttrs extends MappedUserAttributes,
 > {
-	private readonly adapter: Adapter<A, UA>;
+	private readonly store: Store;
 	private readonly timeouts: SessionTimeouts;
 	private readonly activityCheckInterval: TimeSpan;
 	private readonly mapSessionAttributes: (attributes: A["select"]) => SessionAttrs;
@@ -55,7 +56,7 @@ export class SessionAPI<
 	private readonly accessTokens: AccessTokens | undefined;
 
 	constructor(
-		adapter: Adapter<A, UA>,
+		store: Store,
 		timeouts: SessionTimeouts,
 		activityCheckInterval: TimeSpan,
 		mapSessionAttributes: (attributes: A["select"]) => SessionAttrs,
@@ -63,7 +64,7 @@ export class SessionAPI<
 		logger: Logger,
 		accessTokens: AccessTokens | undefined
 	) {
-		this.adapter = adapter;
+		this.store = store;
 		this.timeouts = timeouts;
 		this.activityCheckInterval = activityCheckInterval;
 		this.mapSessionAttributes = mapSessionAttributes;
@@ -103,7 +104,7 @@ export class SessionAPI<
 		try {
 			// Not left to the insert below: databases that don't enforce foreign
 			// keys would store a session that can never be validated.
-			const user = await this.adapter.findUserById(userId);
+			const user = await this.store.users.findUnique({ where: { id: userId } });
 			if (!user) throw new NyxError({ code: "USER_NOT_FOUND" });
 
 			const now = new Date();
@@ -114,13 +115,8 @@ export class SessionAPI<
 
 			const token = `${id}.${secret}`;
 
-			const insertResult = await this.adapter.insertSession({
-				id,
-				userId,
-				secretHash,
-				createdAt: now,
-				lastVerifiedAt: now,
-				attributes: stripSessionReservedAttributes(attributes),
+			const insertResult = await this.store.sessions.create({
+				data: { ...stripSessionReservedAttributes(attributes), id, userId, secretHash, createdAt: now, lastVerifiedAt: now },
 			});
 
 			return {
@@ -128,6 +124,7 @@ export class SessionAPI<
 				value: this.toNyxSession(insertResult, user),
 			};
 		} catch (cause) {
+			if (await this.isUserMissing(userId, cause)) throw new NyxError({ code: "USER_NOT_FOUND", cause });
 			throw toNyxError(cause);
 		}
 	}
@@ -177,8 +174,12 @@ export class SessionAPI<
 
 		const now = new Date();
 
-		const combined = await this.adapter.findSessionWithUserById(sessionId);
-		if (!combined) {
+		const dbSession = await this.store.sessions.findUnique({ where: { id: sessionId }, include: { $user: true } });
+		const dbUser = dbSession?.$user;
+		// The user can be missing if it was deleted without its sessions. A hash
+		// that isn't binary comes from a column of the wrong type, and could never
+		// match: failing here would tell that the session exists.
+		if (!dbSession || !dbUser || !(dbSession.secretHash instanceof Uint8Array)) {
 			// Timing equalization: the real path below hashes the supplied
 			// secret and constant-time compares it against the stored hash.
 			// Returning early here would make the "session id not found" case
@@ -191,8 +192,6 @@ export class SessionAPI<
 			this.logger.debug(`Nyx: session token rejected: session or user not found (session ${sessionId})`);
 			return null;
 		}
-
-		const { session: dbSession, user: dbUser } = combined;
 
 		// The session ID is not a credential — the secret is the proof. Verify
 		// it before any state mutation (expiry deletion) so the session can
@@ -219,7 +218,7 @@ export class SessionAPI<
 			// The refresh is a best-effort write: if it fails, the session stays
 			// valid and keeps its previous lastVerifiedAt.
 			try {
-				await this.adapter.updateSessionbyId(dbSession.id, { lastVerifiedAt: now });
+				await this.store.sessions.updateMany({ where: { id: dbSession.id }, data: { lastVerifiedAt: now } });
 				lastVerifiedAt = now;
 			} catch (error) {
 				this.logger.warn(`Nyx: failed to refresh lastVerifiedAt (session ${sessionId}): ${describeError(error)}`);
@@ -347,7 +346,7 @@ export class SessionAPI<
 	 */
 	async invalidate(id: string): Promise<boolean> {
 		try {
-			return await this.adapter.deleteSessionById(id);
+			return (await this.store.sessions.deleteMany({ where: { id } })).count > 0;
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -369,10 +368,16 @@ export class SessionAPI<
 		try {
 			const { inactivity, absolute } = this.timeouts;
 			const now = Date.now();
-			return await this.adapter.deleteExpiredSessions({
-				...(inactivity && { lastVerifiedAt: new Date(now - inactivity.milliseconds()) }),
-				...(absolute && { createdAt: new Date(now - absolute.milliseconds()) }),
+			const { count } = await this.store.sessions.deleteMany({
+				where: {
+					// Never empty, as at least one timeout is always set
+					OR: [
+						...(inactivity ? [{ lastVerifiedAt: { lte: new Date(now - inactivity.milliseconds()) } }] : []),
+						...(absolute ? [{ createdAt: { lte: new Date(now - absolute.milliseconds()) } }] : []),
+					],
+				},
 			});
+			return count;
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -390,7 +395,7 @@ export class SessionAPI<
 	 */
 	async invalidateAll(userId: string): Promise<boolean> {
 		try {
-			return await this.adapter.deleteSessionsByUserId(userId);
+			return (await this.store.sessions.deleteMany({ where: { userId } })).count > 0;
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
@@ -410,11 +415,21 @@ export class SessionAPI<
 	 */
 	async updateAttributes(sessionId: string, attributes: Partial<A["insert"]>): Promise<void> {
 		try {
-			await this.adapter.updateSessionbyId(sessionId, {
-				attributes: stripSessionReservedAttributes(attributes),
-			});
+			const data = stripSessionReservedAttributes(attributes);
+			if (Object.keys(data).length > 0) await this.store.sessions.updateMany({ where: { id: sessionId }, data });
 		} catch (cause) {
 			throw toNyxError(cause);
+		}
+	}
+
+	/** Whether a session could not be inserted because its user was deleted in the meantime, rather than for another foreign key. */
+	private async isUserMissing(userId: string, cause: unknown): Promise<boolean> {
+		if (!(cause instanceof AdapterError) || cause.code !== "FOREIGN_KEY_VIOLATION") return false;
+		try {
+			return (await this.store.users.findUnique({ where: { id: userId }, select: { id: true } })) === null;
+		} catch {
+			// PostgreSQL rejects any other query of a transaction that failed
+			return false;
 		}
 	}
 
@@ -432,13 +447,13 @@ export class SessionAPI<
 		);
 	}
 
-	private async checkSessionExpiry(session: DatabaseSession<A["select"]>, now: Date): Promise<DatabaseSession<A["select"]> | null> {
+	private async checkSessionExpiry(session: SessionColumns, now: Date): Promise<SessionColumns | null> {
 		const { inactivity, absolute } = this.timeouts;
 		if (inactivity?.elapsedSince(session.lastVerifiedAt, now) || absolute?.elapsedSince(session.createdAt, now)) {
 			// Best-effort cleanup: the session is expired regardless of
 			// whether the deletion write succeeds, so failures are
 			// only logged and the row is retried on the next validation.
-			await this.adapter.deleteSessionById(session.id).catch((error) => {
+			await this.store.sessions.deleteMany({ where: { id: session.id } }).catch((error) => {
 				this.logger.warn(`Nyx: failed to delete an expired session (session ${session.id}): ${describeError(error)}`);
 			});
 			return null;
@@ -456,11 +471,11 @@ export class SessionAPI<
 		void constantTimeEqual(secretHash, DUMMY_SECRET_HASH);
 	}
 
-	private toNyxSession(session: DatabaseSession<A["select"]>, user: DatabaseUser<UA["select"]>): NyxSession<SessionAttrs, UserAttrs> {
+	private toNyxSession({ $user: _, ...session }: SessionColumns & { $user?: unknown }, user: UserColumns): NyxSession<SessionAttrs, UserAttrs> {
 		// The mapped attributes are spread first so they can never override the
 		// fields managed by nyx-auth (id, createdAt, lastVerifiedAt, user).
 		return {
-			...this.mapSessionAttributes(session.attributes),
+			...this.mapSessionAttributes(sessionAttributes<A["select"]>(session)),
 			id: session.id,
 			createdAt: session.createdAt,
 			lastVerifiedAt: session.lastVerifiedAt,

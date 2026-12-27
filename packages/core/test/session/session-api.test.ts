@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import type { DatabaseSession } from "../../src";
+import type { SessionColumns } from "../../src";
 import { Nyx, TimeSpan } from "../../src";
 import { hashSecret } from "../../src/session/crypto";
 import type { TestNyx } from "../utils/mock-adapter";
@@ -40,7 +40,7 @@ async function seedUser(adapter: MockAdapter, id = "user-1") {
 	await adapter.insertUser({ id, attributes: { email: "a@b.c" } });
 }
 
-function makeSession(id: string, userId: string, lastVerifiedAtMs: number): DatabaseSession<Record<string, unknown>> {
+function makeSession(id: string, userId: string, lastVerifiedAtMs: number): SessionColumns & { attributes: Record<string, unknown> } {
 	return {
 		id,
 		userId,
@@ -79,7 +79,7 @@ describe("nyx.session.create", () => {
 	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
-		adapter.fail("insertSession");
+		adapter.fail("sessions.insert");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.session.create("user-1", {})).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
@@ -131,7 +131,7 @@ describe("nyx.session.validateToken", () => {
 		expect(await nyx.session.validateToken("not-a-token")).toBeNull();
 		expect(await nyx.session.validateToken("tooshort.x")).toBeNull();
 		expect(await nyx.session.validateToken("")).toBeNull();
-		expect(adapter.calls).not.toContain("findSessionWithUserById");
+		expect(adapter.calls).not.toContain("sessions.find");
 	});
 
 	test("returns null for an unknown session id", async () => {
@@ -141,7 +141,7 @@ describe("nyx.session.validateToken", () => {
 
 		const unknownToken = `${"a".repeat(32)}.${"a".repeat(32)}`;
 		expect(await nyx.session.validateToken(unknownToken)).toBeNull();
-		expect(adapter.calls).toContain("findSessionWithUserById");
+		expect(adapter.calls).toContain("sessions.find");
 	});
 
 	test("returns null for a wrong secret", async () => {
@@ -180,7 +180,7 @@ describe("nyx.session.validateToken", () => {
 		expect(result).not.toBeNull();
 		const refreshed = adapter.sessions.get(value.id);
 		expect(refreshed?.lastVerifiedAt.getTime()).toBe(Date.now());
-		expect(adapter.calls).toContain("updateSessionbyId");
+		expect(adapter.calls).toContain("sessions.update");
 	});
 
 	test("does not refresh lastVerifiedAt before the activity check interval", async () => {
@@ -195,7 +195,7 @@ describe("nyx.session.validateToken", () => {
 		expect(result).not.toBeNull();
 		const notRefreshed = adapter.sessions.get(value.id);
 		expect(notRefreshed?.lastVerifiedAt.getTime()).toBe(BASE_TIME.getTime());
-		expect(adapter.calls).not.toContain("updateSessionbyId");
+		expect(adapter.calls).not.toContain("sessions.update");
 	});
 
 	test("keeps the session valid when refreshing lastVerifiedAt fails", async () => {
@@ -205,7 +205,7 @@ describe("nyx.session.validateToken", () => {
 
 		const { token } = await nyx.session.create("user-1", {});
 		advance(ACTIVITY_CHECK_INTERVAL.milliseconds());
-		adapter.fail("updateSessionbyId");
+		adapter.fail("sessions.update");
 
 		const session = expectResult(await nyx.session.validateToken(token));
 		expect(session.lastVerifiedAt).toEqual(BASE_TIME);
@@ -218,7 +218,7 @@ describe("nyx.session.validateToken", () => {
 
 		const { token } = await nyx.session.create("user-1", {});
 		advance(INACTIVITY_TIMEOUT.milliseconds());
-		adapter.fail("deleteSessionById");
+		adapter.fail("sessions.delete");
 
 		expect(await nyx.session.validateToken(token)).toBeNull();
 	});
@@ -253,7 +253,7 @@ describe("nyx.session.validateToken", () => {
 	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
 		await seedUser(adapter);
-		adapter.fail("findSessionWithUserById");
+		adapter.fail("sessions.find");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.session.validateToken(`${"a".repeat(32)}.${"a".repeat(32)}`)).rejects.toMatchObject({
@@ -437,7 +437,7 @@ describe("nyx.session.updateAttributes", () => {
 
 	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("updateSessionbyId");
+		adapter.fail("sessions.update");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.session.updateAttributes("session-1", { ipAddress: "1.1.1.1" })).rejects.toMatchObject({
@@ -468,7 +468,7 @@ describe("nyx.session.invalidateExpiredSessions", () => {
 
 	test("throws a NyxError when the adapter fails", async () => {
 		const adapter = new MockAdapter();
-		adapter.fail("deleteExpiredSessions");
+		adapter.fail("sessions.delete");
 		const nyx = createNyx(adapter);
 
 		await expect(nyx.session.invalidateExpiredSessions()).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });

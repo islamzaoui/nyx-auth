@@ -172,7 +172,7 @@ describe("nyx.session.refresh", () => {
 
 	test("throws a NyxError when the adapter fails", async () => {
 		const { adapter, nyx, token } = await setup();
-		adapter.fail("findSessionWithUserById");
+		adapter.fail("sessions.find");
 		await expect(nyx.session.refresh(token)).rejects.toMatchObject({ name: "NyxError", code: "ADAPTER_ERROR" });
 	});
 });

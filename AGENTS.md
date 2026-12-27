@@ -5,7 +5,7 @@
 - **Monorepo Tool**: Turborepo
 - **Versioning**: Tegami
 - **Type Checking**: `bun check` (`bun typecheck` runs it in every package)
-- **Testing**: `bun test` from the root runs every workspace. The packages import each other's build output, so run `bun run build` first after changing one. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306`) is set
+- **Testing**: `bun test` from the root runs every workspace. The packages import each other's build output, so run `bun run build` first after changing one. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306?allowPublicKeyRetrieval=true`) is set
 - **Linting & Formatting**: Biome (`bun lint` checks, `bun lint:fix` fixes and formats)
 
 ---
@@ -29,7 +29,7 @@ Changelogs render as one bullet per change, grouped under `### Major Changes`, `
 ```text
 ---
 packages:
-  "npm:@nyx-auth/core": minor
+  "npm:nyx-auth": minor
 ---
 
 ## feat: add `nyx.session.updateAttributes` to update session attributes
@@ -61,7 +61,7 @@ The packages are still `0.x`, so breaking changes are minor bumps: write them as
 ```text
 ---
 packages:
-  "npm:@nyx-auth/core": minor
+  "npm:nyx-auth": minor
 ---
 
 ## breaking: rename `nyx.session.invalidateAll` to `nyx.session.invalidateByUser`
@@ -78,13 +78,13 @@ Never list multiple packages in one file: it duplicates the same text into both 
 ```text
 ---
 packages:
-  "npm:@nyx-auth/drizzle-adapter": minor
+  "npm:@nyx-auth/adapter-drizzle": minor
 ---
 
 ## feat: support partial session attribute updates
 ```
 
-Use the Package ID form (`"npm:@nyx-auth/core"`), not plain names or `group:` refs, since both can pull in more than one package.
+Use the Package ID form (`"npm:nyx-auth"`), not plain names or `group:` refs, since both can pull in more than one package.
 
 ### Rules
 
