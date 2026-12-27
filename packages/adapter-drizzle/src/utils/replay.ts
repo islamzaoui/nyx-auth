@@ -1,5 +1,5 @@
-import { AdapterError } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
+import { AdapterError } from "nyx-auth";
 import type { Returned, Row } from "./statements";
 
 /** The parts of a synchronous driver that are needed to repeat changes. */

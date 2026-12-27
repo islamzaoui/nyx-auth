@@ -1,8 +1,8 @@
-import type { SessionColumns, UserColumns } from "@nyx-auth/core";
 import type { ColumnBaseConfig, Table } from "drizzle-orm";
 import { count, Placeholder, sql } from "drizzle-orm";
 import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTable, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
 import { alias, getTableConfig } from "drizzle-orm/sqlite-core";
+import type { SessionColumns, UserColumns } from "nyx-auth";
 import { type Driver, sessionKind, supportsTransactions } from "../utils/adapter";
 import { type ReplayDriver, runReplayed } from "../utils/replay";
 import type { Queries, Returned, Row, SelectOptions, Statement } from "../utils/statements";

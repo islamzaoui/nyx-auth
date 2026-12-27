@@ -1,6 +1,6 @@
-import type { AdapterErrorCode } from "@nyx-auth/core";
-import { AdapterError } from "@nyx-auth/core";
 import { DrizzleQueryError } from "drizzle-orm";
+import type { AdapterErrorCode } from "nyx-auth";
+import { AdapterError } from "nyx-auth";
 
 export type Dialect = "sqlite" | "postgres" | "mysql";
 type DriverError = Error & { code?: unknown; errno?: unknown };

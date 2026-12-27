@@ -87,7 +87,7 @@ export type AdapterTables<Tables extends TableAttributes = TableAttributes> = {
  * Connects nyx-auth to a database.
  *
  * Implement this interface to support a new database, or use an existing
- * implementation such as `@nyx-auth/drizzle-adapter`.
+ * implementation such as `@nyx-auth/adapter-drizzle`.
  *
  * @typeParam Tables - The {@link Attributes} of the `sessions` and `users`
  * tables, and of any others that plugins need, by name.

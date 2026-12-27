@@ -1,25 +1,25 @@
 /**
  * @packageDocumentation
  *
- * Drizzle ORM PostgreSQL adapter for {@link "@nyx-auth/core"!Nyx}.
+ * Drizzle ORM MySQL adapter for {@link "nyx-auth"!Nyx}.
  *
  * ### Installation
  *
  * ```sh
- * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.6
+ * bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
  * ```
  */
-import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
-import type { PgPluginTable, PgSessionTable, PgUserTable } from "./drivers/postgresql";
-import { createPostgresDriver } from "./drivers/postgresql";
+import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
+import type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
+import { createMySQLDriver } from "./drivers/mysql";
 import { createAdapter } from "./utils/adapter";
 import type { TablesAdapter } from "./utils/tables";
 import { assertDistinctTables } from "./utils/tables";
 
-export type { PgPluginTable, PgSessionTable, PgUserTable };
+export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
 
 /**
- * Creates a PostgreSQL adapter.
+ * Creates a MySQL adapter.
  *
  * The session and user attribute types are inferred from your table
  * definitions, so no explicit generics are needed.
@@ -27,13 +27,13 @@ export type { PgPluginTable, PgSessionTable, PgUserTable };
  * ### Example
  *
  * ```ts
- * import { Nyx } from "@nyx-auth/core";
- * import { postgresAdapter } from "@nyx-auth/drizzle-adapter/postgres";
+ * import { Nyx } from "nyx-auth";
+ * import { mysqlAdapter } from "@nyx-auth/adapter-drizzle/mysql";
  * import { db } from "./db";
  * import { sessions, users } from "./db/schema";
  *
  * export const nyx = new Nyx({
- * 	adapter: postgresAdapter({ db, tables: { sessions, users } }),
+ * 	adapter: mysqlAdapter({ db, tables: { sessions, users } }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,
@@ -52,10 +52,10 @@ export type { PgPluginTable, PgSessionTable, PgUserTable };
  * @returns An adapter typed to the tables' attributes.
  * @throws {Error} If two of them are the same table.
  */
-export function postgresAdapter<Tables extends { sessions: PgSessionTable; users: PgUserTable } & Record<string, PgPluginTable>>(config: {
-	db: PgAsyncDatabase<any, any>;
+export function mysqlAdapter<Tables extends { sessions: MySQLSessionTable; users: MySQLUserTable } & Record<string, MySQLPluginTable>>(config: {
+	db: MySqlAsyncDatabase<any, any>;
 	tables: Tables;
 }): TablesAdapter<Tables> {
 	assertDistinctTables(config.tables);
-	return createAdapter(createPostgresDriver(config.db), config.tables);
+	return createAdapter(createMySQLDriver(config.db), config.tables);
 }

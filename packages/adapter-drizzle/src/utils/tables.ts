@@ -1,6 +1,6 @@
-import type { Adapter, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { getTableName, getTableUniqueName } from "drizzle-orm";
+import type { Adapter, Attributes, SessionColumns, UserColumns } from "nyx-auth";
 
 type InferableTable<Select extends object = object> = { $inferSelect: Select; $inferInsert: object };
 
@@ -28,7 +28,7 @@ export function assertDistinctTables(tables: Record<string, Table>): void {
 	const names = new Map<string, string>();
 	for (const [name, table] of Object.entries(tables)) {
 		const other = names.get(getTableUniqueName(table));
-		if (other) throw new Error(`drizzle-adapter: ${other} and ${name} must be different tables, both are "${getTableName(table)}"`);
+		if (other) throw new Error(`adapter-drizzle: ${other} and ${name} must be different tables, both are "${getTableName(table)}"`);
 		names.set(getTableUniqueName(table), name);
 	}
 }

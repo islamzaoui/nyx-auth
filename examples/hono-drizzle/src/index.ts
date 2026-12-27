@@ -1,9 +1,9 @@
 import { getConnInfo } from "@hono/bun";
-import { NyxError } from "@nyx-auth/core";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
+import { NyxError } from "nyx-auth";
 
 import { nyx } from "@/lib/nyx";
 import { deleteRefreshCookie, getRefreshCookie, setRefreshCookie } from "@/lib/refresh-cookie";

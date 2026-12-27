@@ -24,8 +24,8 @@ export const users = snakeCase.table("users", (t) => ({
 ```
 
 ```ts
-import { Nyx } from "@nyx-auth/core";
-import { password } from "@nyx-auth/core/plugins";
+import { Nyx } from "nyx-auth";
+import { password } from "nyx-auth/plugins";
 
 export const nyx = new Nyx({
 	plugins: [password({ identifiers: ["email", "username"], hashField: "passwordHash" })],
@@ -95,7 +95,7 @@ password({
 Existing hashes can only be verified by the hasher that created them, so keep it for those:
 
 ```ts
-import { type PasswordHasher, webCryptoHasher } from "@nyx-auth/core/plugins";
+import { type PasswordHasher, webCryptoHasher } from "nyx-auth/plugins";
 
 const hasher: PasswordHasher = {
 	hash: argon2id.hash,

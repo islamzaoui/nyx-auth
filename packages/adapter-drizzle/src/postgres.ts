@@ -1,25 +1,25 @@
 /**
  * @packageDocumentation
  *
- * Drizzle ORM SQLite adapter for {@link "@nyx-auth/core"!Nyx}.
+ * Drizzle ORM PostgreSQL adapter for {@link "nyx-auth"!Nyx}.
  *
  * ### Installation
  *
  * ```sh
- * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.6
+ * bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
  * ```
  */
-import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
-import type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
-import { createSQLiteDriver } from "./drivers/sqlite";
+import type { PgAsyncDatabase } from "drizzle-orm/pg-core";
+import type { PgPluginTable, PgSessionTable, PgUserTable } from "./drivers/postgresql";
+import { createPostgresDriver } from "./drivers/postgresql";
 import { createAdapter } from "./utils/adapter";
 import type { TablesAdapter } from "./utils/tables";
 import { assertDistinctTables } from "./utils/tables";
 
-export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
+export type { PgPluginTable, PgSessionTable, PgUserTable };
 
 /**
- * Creates a SQLite adapter.
+ * Creates a PostgreSQL adapter.
  *
  * The session and user attribute types are inferred from your table
  * definitions, so no explicit generics are needed.
@@ -27,13 +27,13 @@ export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
  * ### Example
  *
  * ```ts
- * import { Nyx } from "@nyx-auth/core";
- * import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
+ * import { Nyx } from "nyx-auth";
+ * import { postgresAdapter } from "@nyx-auth/adapter-drizzle/postgres";
  * import { db } from "./db";
  * import { sessions, users } from "./db/schema";
  *
  * export const nyx = new Nyx({
- * 	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
+ * 	adapter: postgresAdapter({ db, tables: { sessions, users } }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,
@@ -52,10 +52,10 @@ export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
  * @returns An adapter typed to the tables' attributes.
  * @throws {Error} If two of them are the same table.
  */
-export function sqliteAdapter<Tables extends { sessions: SQLiteSessionTable; users: SQLiteUserTable } & Record<string, SQLitePluginTable>>(config: {
-	db: SQLiteAsyncDatabase<any, any, any>;
+export function postgresAdapter<Tables extends { sessions: PgSessionTable; users: PgUserTable } & Record<string, PgPluginTable>>(config: {
+	db: PgAsyncDatabase<any, any>;
 	tables: Tables;
 }): TablesAdapter<Tables> {
 	assertDistinctTables(config.tables);
-	return createAdapter(createSQLiteDriver(config.db), config.tables);
+	return createAdapter(createPostgresDriver(config.db), config.tables);
 }

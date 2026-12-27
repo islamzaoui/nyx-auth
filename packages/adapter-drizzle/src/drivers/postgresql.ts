@@ -1,8 +1,8 @@
-import type { SessionColumns, UserColumns } from "@nyx-auth/core";
 import type { ColumnBaseConfig, Table } from "drizzle-orm";
 import { count, sql } from "drizzle-orm";
 import type { PgAsyncDatabase, PgColumn, PgTable, PgTableWithColumns } from "drizzle-orm/pg-core";
 import { alias, getTableConfig } from "drizzle-orm/pg-core";
+import type { SessionColumns, UserColumns } from "nyx-auth";
 import { type Driver, supportsTransactions } from "../utils/adapter";
 import type { Queries, Row, SelectOptions } from "../utils/statements";
 

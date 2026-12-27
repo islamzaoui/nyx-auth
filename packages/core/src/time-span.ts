@@ -23,7 +23,7 @@ const UNIT_TO_MS: Record<TimeSpanUnit, number> = {
  * ### Example
  *
  * ```ts
- * import { TimeSpan } from "@nyx-auth/core";
+ * import { TimeSpan } from "nyx-auth";
  *
  * const timeout = new TimeSpan(30, "m");
  * timeout.milliseconds(); // 1_800_000

@@ -1,7 +1,7 @@
-# @nyx-auth/core
+# nyx-auth
 
-[![npm version](https://img.shields.io/npm/v/@nyx-auth/core)](https://www.npmjs.com/package/@nyx-auth/core)
-[![License](https://img.shields.io/npm/l/@nyx-auth/core)](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/nyx-auth)](https://www.npmjs.com/package/nyx-auth)
+[![License](https://img.shields.io/npm/l/nyx-auth)](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
 
 Type-safe session and user management for TypeScript, on top of your own database.
 
@@ -34,27 +34,27 @@ Type-safe session and user management for TypeScript, on top of your own databas
 ## Installation
 
 ```bash
-bun add @nyx-auth/core
-# or: npm install @nyx-auth/core
+bun add nyx-auth
+# or: npm install nyx-auth
 ```
 
 You also need an adapter for your database:
 
 | Adapter                                                                                                  | Databases                 |
 | -------------------------------------------------------------------------------------------------------- | ------------------------- |
-| [`@nyx-auth/drizzle-adapter`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter) | SQLite, PostgreSQL, MySQL |
+| [`@nyx-auth/adapter-drizzle`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/adapter-drizzle) | SQLite, PostgreSQL, MySQL |
 | [Your own](#custom-adapters)                                                                             | Anything else             |
 
 The package is ESM only, and needs a runtime with the Web Crypto API available as `crypto`.
 
 ## Quick start
 
-Create one instance and share it across your app. This example uses the Drizzle adapter, whose README covers the [table schema](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter#define-your-tables).
+Create one instance and share it across your app. This example uses the Drizzle adapter, whose README covers the [table schema](https://github.com/islamzaoui/nyx-auth/tree/main/packages/adapter-drizzle#define-your-tables).
 
 ```ts
 // src/lib/nyx.ts
-import { type InferSession, type InferUser, Nyx } from "@nyx-auth/core";
-import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
+import { type InferSession, type InferUser, Nyx } from "nyx-auth";
+import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
@@ -146,7 +146,7 @@ const session = await nyx.session.validateToken(token);
 | `inactivityTimeout`, `absoluteTimeout` | at whichever comes first                               |
 
 ```ts
-import { TimeSpan } from "@nyx-auth/core";
+import { TimeSpan } from "nyx-auth";
 
 const nyx = new Nyx({
 	session: {
@@ -306,20 +306,20 @@ const { token } = await nyx.transaction(async (tx) => {
 - **The callback can run more than once,** as it starts over if concurrent changes got in the way. Do anything that can't be repeated, such as sending an email, after the transaction.
 - **Let failed queries end it.** In PostgreSQL, a failed query undoes the whole transaction, so it throws even if the callback handles the error. Check first instead, e.g. with `tx.user.findUnique`, or handle the error outside.
 
-This works with every database. Those without transactions have weaker guarantees, see [the adapter's README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter#transactions).
+This works with every database. Those without transactions have weaker guarantees, see [the adapter's README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/adapter-drizzle#transactions).
 
 ## Plugins
 
 Plugins add APIs under `nyx.auth`, such as ways to sign in. Their types are inferred, and a plugin whose columns are missing from your tables is a type error.
 
-They are exported from `@nyx-auth/core/plugins`, and bundlers only include the ones you import:
+They are exported from `nyx-auth/plugins`, and bundlers only include the ones you import:
 
 | Plugin                                                                                                      | Adds                                                               |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | [`password`](https://github.com/islamzaoui/nyx-auth/blob/main/packages/core/src/plugins/password/README.md) | Sign-in with a password and an email, username or other identifier |
 
 ```ts
-import { password } from "@nyx-auth/core/plugins";
+import { password } from "nyx-auth/plugins";
 
 const nyx = new Nyx({
 	plugins: [password({ identifiers: ["email"], hashField: "passwordHash" })],
@@ -342,7 +342,7 @@ To write your own, see [Custom plugins](#custom-plugins).
 Methods throw a `NyxError` on failure, with a typed `code`. Expected outcomes, such as an invalid token or an unknown user, are returned as `null` or `false` instead.
 
 ```ts
-import { NyxError } from "@nyx-auth/core";
+import { NyxError } from "nyx-auth";
 
 try {
 	await nyx.user.create({ email, passwordHash });
@@ -481,7 +481,7 @@ Implement the `Adapter` interface to support another database. It only has simpl
 Type it with the rows of your tables, and `Nyx` infers the rest:
 
 ```ts
-import type { Adapter, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
+import type { Adapter, Attributes, SessionColumns, UserColumns } from "nyx-auth";
 
 type Tables = {
 	sessions: Attributes<SessionColumns & { ipAddress: string | null }>;
@@ -522,7 +522,7 @@ An adapter must follow these rules:
 - **Throw an `AdapterError` on failure,** never return it. nyx-auth translates its `code` into the `NyxError` your app receives.
 
 ```ts
-import { AdapterError } from "@nyx-auth/core";
+import { AdapterError } from "nyx-auth";
 
 throw new AdapterError({ operation: "users.insert", code: "UNIQUE_VIOLATION", cause: error });
 ```
@@ -539,7 +539,7 @@ throw new AdapterError({ operation: "users.insert", code: "UNIQUE_VIOLATION", ca
 A plugin has an `id`, which is its key in `nyx.auth`, and an `init` function that returns its API. Export a function that returns it, with an explicit `NyxPlugin<Id, API, Requires>` return type, so that apps never have to pass types. Export the types it uses too, or apps that generate declarations get an error:
 
 ```ts
-import type { NyxPlugin } from "@nyx-auth/core";
+import type { NyxPlugin } from "nyx-auth";
 
 export interface OrganizationAPI {
 	activate(sessionId: string, organizationId: string): Promise<void>;
@@ -582,7 +582,7 @@ A plugin should follow these rules:
 - **Return expected outcomes, throw failures.** Let the errors of `ctx` through, and wrap your own:
 
 ```ts
-import { NyxError, NyxPluginError } from "@nyx-auth/core";
+import { NyxError, NyxPluginError } from "nyx-auth";
 
 throw new NyxError({ code: "PLUGIN_ERROR", cause: new NyxPluginError({ plugin: "organization", code: "STORE_FAILED", cause: error }) });
 ```
@@ -602,7 +602,7 @@ const nyx = new Nyx({
 The plugin declares its tables, under the names it gives them, and queries them with `ctx.db`:
 
 ```ts
-import type { NyxPlugin, DatabaseTable } from "@nyx-auth/core";
+import type { NyxPlugin, DatabaseTable } from "nyx-auth";
 
 export type AccountsTable<Name extends string> = DatabaseTable<
 	Name, // in the adapter

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
-
-import { NyxError } from "@nyx-auth/core";
 import { eq } from "drizzle-orm";
+import { NyxError } from "nyx-auth";
 
 import {
 	ANY_STRING,

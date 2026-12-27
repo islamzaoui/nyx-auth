@@ -1,25 +1,25 @@
 /**
  * @packageDocumentation
  *
- * Drizzle ORM MySQL adapter for {@link "@nyx-auth/core"!Nyx}.
+ * Drizzle ORM SQLite adapter for {@link "nyx-auth"!Nyx}.
  *
  * ### Installation
  *
  * ```sh
- * bun add @nyx-auth/core @nyx-auth/drizzle-adapter drizzle-orm@1.0.0-rc.6
+ * bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
  * ```
  */
-import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
-import type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
-import { createMySQLDriver } from "./drivers/mysql";
+import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
+import type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
+import { createSQLiteDriver } from "./drivers/sqlite";
 import { createAdapter } from "./utils/adapter";
 import type { TablesAdapter } from "./utils/tables";
 import { assertDistinctTables } from "./utils/tables";
 
-export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
+export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
 
 /**
- * Creates a MySQL adapter.
+ * Creates a SQLite adapter.
  *
  * The session and user attribute types are inferred from your table
  * definitions, so no explicit generics are needed.
@@ -27,13 +27,13 @@ export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
  * ### Example
  *
  * ```ts
- * import { Nyx } from "@nyx-auth/core";
- * import { mysqlAdapter } from "@nyx-auth/drizzle-adapter/mysql";
+ * import { Nyx } from "nyx-auth";
+ * import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
  * import { db } from "./db";
  * import { sessions, users } from "./db/schema";
  *
  * export const nyx = new Nyx({
- * 	adapter: mysqlAdapter({ db, tables: { sessions, users } }),
+ * 	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
  * 	session: {
  * 		mapSessionAttributes: (attributes) => ({
  * 			ipAddress: attributes.ipAddress,
@@ -52,10 +52,10 @@ export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
  * @returns An adapter typed to the tables' attributes.
  * @throws {Error} If two of them are the same table.
  */
-export function mysqlAdapter<Tables extends { sessions: MySQLSessionTable; users: MySQLUserTable } & Record<string, MySQLPluginTable>>(config: {
-	db: MySqlAsyncDatabase<any, any>;
+export function sqliteAdapter<Tables extends { sessions: SQLiteSessionTable; users: SQLiteUserTable } & Record<string, SQLitePluginTable>>(config: {
+	db: SQLiteAsyncDatabase<any, any, any>;
 	tables: Tables;
 }): TablesAdapter<Tables> {
 	assertDistinctTables(config.tables);
-	return createAdapter(createMySQLDriver(config.db), config.tables);
+	return createAdapter(createSQLiteDriver(config.db), config.tables);
 }

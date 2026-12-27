@@ -124,8 +124,8 @@ export interface NyxOptions<
  * ### Example
  *
  * ```ts
- * import { Nyx } from "@nyx-auth/core";
- * import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
+ * import { Nyx } from "nyx-auth";
+ * import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
  *
  * export const nyx = new Nyx({
  * 	adapter: sqliteAdapter({ db, tables: { sessions, users } }),

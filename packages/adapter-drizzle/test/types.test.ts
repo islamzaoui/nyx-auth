@@ -1,9 +1,8 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
-
-import type { AdapterTable, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 import * as mysql from "drizzle-orm/mysql-core";
 import * as pg from "drizzle-orm/pg-core";
 import * as sqlite from "drizzle-orm/sqlite-core";
+import type { AdapterTable, Attributes, SessionColumns, UserColumns } from "nyx-auth";
 
 import { mysqlAdapter } from "../src/mysql";
 import { postgresAdapter } from "../src/postgres";

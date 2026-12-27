@@ -1,5 +1,5 @@
 {
-	"name": "@nyx-auth/drizzle-adapter",
+	"name": "@nyx-auth/adapter-drizzle",
 	"version": "0.4.0",
 	"description": "Drizzle ORM adapter for nyx-auth",
 	"keywords": [
@@ -15,7 +15,7 @@
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/islamzaoui/nyx-auth",
-		"directory": "packages/drizzle-adapter"
+		"directory": "packages/adapter-drizzle"
 	},
 	"files": [
 		"dist",
@@ -52,16 +52,16 @@
 	},
 	"devDependencies": {
 		"@electric-sql/pglite": "0.6.4",
-		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
 		"bunup": "catalog:",
 		"drizzle-orm": "catalog:",
 		"mysql2": "3.27.0",
+		"nyx-auth": "workspace:*",
 		"typescript": "catalog:"
 	},
 	"peerDependencies": {
-		"@nyx-auth/core": "workspace:*",
 		"drizzle-orm": "catalog:",
+		"nyx-auth": "workspace:*",
 		"typescript": "^5 || ^6 || ^7"
 	}
 }

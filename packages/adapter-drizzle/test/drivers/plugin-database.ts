@@ -9,7 +9,7 @@ import {
 	NyxError,
 	type NyxPlugin,
 	type PluginContext,
-} from "@nyx-auth/core";
+} from "nyx-auth";
 import type { TestDatabase } from "./contract";
 
 type AccountRow = { provider: "google" | "github"; providerAccountId: string; userId: string; label: string | null };
