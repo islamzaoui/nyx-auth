@@ -24,6 +24,8 @@ core:packages:
     updated: true
   - id: npm:@nyx-auth/tsconfig
     updated: false
+npm:mark-latest:
+  - id: npm:@nyx-auth/adapter-drizzle
 npm:packages:
   - id: npm:nyx-auth
   - id: npm:@nyx-auth/core
