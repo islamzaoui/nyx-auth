@@ -1,3 +1,14 @@
+## @nyx-auth/adapter-drizzle@0.5.0
+
+### Minor Changes
+
+- breaking: rename `@nyx-auth/drizzle-adapter` to `@nyx-auth/adapter-drizzle`, and support transactions and tables for plugins ([#18](https://github.com/islamzaoui/nyx-auth/pull/18))
+
+  To migrate, run `bun remove @nyx-auth/drizzle-adapter && bun add @nyx-auth/adapter-drizzle`, update `@nyx-auth/core` along with it, and change your imports, e.g. `@nyx-auth/drizzle-adapter/sqlite` to `@nyx-auth/adapter-drizzle/sqlite`. The adapter functions are used the same way.
+  - `nyx.transaction` works with every driver. Those without transactions, such as Cloudflare D1, undo the changes one by one if the callback throws.
+  - `tables` accepts the tables of plugins, along with `sessions` and `users`.
+  - MySQL drivers without transactions can now insert.
+
 ## @nyx-auth/drizzle-adapter@0.4.0
 
 ### Minor Changes

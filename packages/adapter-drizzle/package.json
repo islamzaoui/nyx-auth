@@ -1,6 +1,6 @@
 {
 	"name": "@nyx-auth/adapter-drizzle",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"description": "Drizzle ORM adapter for nyx-auth",
 	"keywords": [
 		"auth",
@@ -21,6 +21,9 @@
 		"dist",
 		"CHANGELOG.md"
 	],
+	"publishConfig": {
+		"access": "public"
+	},
 	"type": "module",
 	"sideEffects": false,
 	"exports": {
