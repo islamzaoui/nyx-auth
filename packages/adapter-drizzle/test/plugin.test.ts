@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, expectTypeOf, test } from "bun:test";
+
+import { type AdapterError, type DatabaseTable, Nyx, NyxError, type NyxPlugin } from "@nyx-auth/core";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { primaryKey, snakeCase, unique } from "drizzle-orm/sqlite-core";
-import { type AdapterError, type DatabaseTable, Nyx, NyxError, type NyxPlugin } from "nyx-auth";
 
 import { sqliteAdapter } from "../src/sqlite";
 

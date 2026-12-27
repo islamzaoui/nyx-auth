@@ -13,7 +13,7 @@ const previousVersions = new Map<string, string | undefined>();
 const findReleased = (context: TegamiContext) =>
 	context.graph.getPackages().filter((pkg) => previousVersions.has(pkg.id) && pkg.version !== previousVersions.get(pkg.id));
 
-/** `chore: release nyx-auth@1.2.3, ...`, read from the already-bumped versions. */
+/** `chore: release @nyx-auth/core@1.2.3, ...`, read from the already-bumped versions. */
 const releaseTitle = (context: TegamiContext) => `chore: release ${findReleased(context).map(formatVersion).join(", ")}`;
 
 const paper = tegami({
@@ -51,7 +51,7 @@ const paper = tegami({
 		},
 	},
 	packages: {
-		"nyx-auth": {},
+		"@nyx-auth/core": {},
 		"@nyx-auth/adapter-drizzle": {},
 	},
 });

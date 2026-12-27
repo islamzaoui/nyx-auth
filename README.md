@@ -10,7 +10,7 @@
 
 | Package                                               | Changelog                                          |
 | ----------------------------------------------------- | -------------------------------------------------- |
-| [nyx-auth](packages/core)                             | [Changelog](packages/core/CHANGELOG.md)            |
+| [@nyx-auth/core](packages/core)                       | [Changelog](packages/core/CHANGELOG.md)            |
 | [@nyx-auth/adapter-drizzle](packages/adapter-drizzle) | [Changelog](packages/adapter-drizzle/CHANGELOG.md) |
 
 ## Examples

@@ -1,7 +1,7 @@
+import type { Adapter, AdapterTable, AdapterTables, TableAttributes } from "@nyx-auth/core";
+import { AdapterError } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { entityKind, getColumns } from "drizzle-orm";
-import type { Adapter, AdapterTable, AdapterTables, TableAttributes } from "nyx-auth";
-import { AdapterError } from "nyx-auth";
 import { type Dialect, toAdapterError } from "./errors";
 import type { Replay } from "./replay";
 import { createStatements, type Queries, type Returned, type Row, type Statements } from "./statements";

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 
-import type { Adapter, AdapterCondition, AdapterQuery, Attributes, SessionColumns } from "nyx-auth";
-import { AdapterError, Nyx, NyxError, TimeSpan } from "nyx-auth";
+import type { Adapter, AdapterCondition, AdapterQuery, Attributes, SessionColumns } from "@nyx-auth/core";
+import { AdapterError, Nyx, NyxError, TimeSpan } from "@nyx-auth/core";
 
 import { type PluginTestTables, testPluginDatabase } from "./plugin-database";
 

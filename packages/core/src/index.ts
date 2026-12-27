@@ -7,13 +7,13 @@
  * ### Installation
  *
  * ```sh
- * bun add nyx-auth
+ * bun add @nyx-auth/core
  * ```
  *
  * ### Minimal setup
  *
  * ```ts
- * import { Nyx } from "nyx-auth";
+ * import { Nyx } from "@nyx-auth/core";
  *
  * const nyx = new Nyx({
  * 	adapter: myAdapter, // any {@link Adapter} implementation

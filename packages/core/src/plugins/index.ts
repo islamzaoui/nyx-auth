@@ -5,8 +5,8 @@
  * include the ones you import.
  *
  * ```ts
- * import { Nyx } from "nyx-auth";
- * import { password } from "nyx-auth/plugins";
+ * import { Nyx } from "@nyx-auth/core";
+ * import { password } from "@nyx-auth/core/plugins";
  *
  * const nyx = new Nyx({
  * 	// ...

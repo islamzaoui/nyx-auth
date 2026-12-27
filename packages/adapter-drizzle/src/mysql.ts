@@ -1,12 +1,12 @@
 /**
  * @packageDocumentation
  *
- * Drizzle ORM MySQL adapter for {@link "nyx-auth"!Nyx}.
+ * Drizzle ORM MySQL adapter for {@link "@nyx-auth/core"!Nyx}.
  *
  * ### Installation
  *
  * ```sh
- * bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
+ * bun add @nyx-auth/core @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
  * ```
  */
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
@@ -27,7 +27,7 @@ export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
  * ### Example
  *
  * ```ts
- * import { Nyx } from "nyx-auth";
+ * import { Nyx } from "@nyx-auth/core";
  * import { mysqlAdapter } from "@nyx-auth/adapter-drizzle/mysql";
  * import { db } from "./db";
  * import { sessions, users } from "./db/schema";

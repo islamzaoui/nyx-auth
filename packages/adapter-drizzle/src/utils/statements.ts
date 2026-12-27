@@ -1,3 +1,4 @@
+import type { AdapterCondition, AdapterQuery } from "@nyx-auth/core";
 import type { Column, SQL, Table } from "drizzle-orm";
 import {
 	and,
@@ -20,7 +21,6 @@ import {
 	Param,
 	Placeholder,
 } from "drizzle-orm";
-import type { AdapterCondition, AdapterQuery } from "nyx-auth";
 import type { Driver } from "./adapter";
 
 export type Row = Record<string, unknown>;

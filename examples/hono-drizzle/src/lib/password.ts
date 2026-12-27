@@ -1,4 +1,4 @@
-import type { PasswordHasher } from "nyx-auth/plugins";
+import type { PasswordHasher } from "@nyx-auth/core/plugins";
 
 // Bun's default is 2 iterations, below the recommended minimum of 3 for Argon2id.
 const HASH_OPTIONS = { algorithm: "argon2id", memoryCost: 65536, timeCost: 3 } as const;
