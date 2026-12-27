@@ -6,17 +6,12 @@ import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
 
 import { nyx } from "@/lib/nyx";
-import { hashPassword, verifyPassword } from "@/lib/password";
 import { deleteRefreshCookie, getRefreshCookie, setRefreshCookie } from "@/lib/refresh-cookie";
 import { loginSchema, registerSchema } from "@/lib/schema";
 import { auth } from "@/middlewares/auth";
 import { signInRateLimit, signUpRateLimit } from "@/middlewares/rate-limit";
 import { requireAuth } from "@/middlewares/require-auth";
 import { validator } from "@/middlewares/validator";
-
-// Verified against when the email is unknown, so the response time of sign-in
-// doesn't make it obvious. Sign-up still tells whether an email is taken.
-const DUMMY_PASSWORD_HASH = await hashPassword(crypto.randomUUID());
 
 const INTERNAL_ERROR = { code: "INTERNAL_ERROR", message: "Something went wrong" } as const;
 
@@ -45,7 +40,7 @@ const app = new Hono()
 			return c.json(emailTaken, 409);
 		}
 
-		const passwordHash = await hashPassword(password);
+		const passwordHash = await nyx.auth.password.hash(password);
 		try {
 			const user = await nyx.user.create({ email, passwordHash });
 			return c.json(await createSession(c, user.id), 201);
@@ -60,14 +55,14 @@ const app = new Hono()
 	.post("/auth/sign-in", validator("json", loginSchema), signInRateLimit, async (c) => {
 		const { email, password } = c.req.valid("json");
 
-		// `raw` includes the password hash, which must not leave this handler
-		const account = await nyx.user.raw.findUnique("email", email);
-		const validPassword = await verifyPassword(password, account?.passwordHash ?? DUMMY_PASSWORD_HASH);
-		if (!account || !validPassword) {
+		// Takes as long for an unknown email as for a wrong password. Sign-up still
+		// tells whether an email is taken.
+		const verified = await nyx.auth.password.verify("email", email, password);
+		if (!verified) {
 			return c.json({ code: "INVALID_CREDENTIALS", message: "Invalid email or password" }, 401);
 		}
 
-		return c.json(await createSession(c, account.id), 200);
+		return c.json(await createSession(c, verified.userId), 200);
 	})
 	.post("/auth/refresh", async (c) => {
 		const token = getRefreshCookie(c);
