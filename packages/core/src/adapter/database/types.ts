@@ -8,7 +8,7 @@ type RelationsOf<Tables extends DatabaseTables, Table extends keyof Tables> = Ta
 /** The conditions on a column. A row must match all of them. */
 export interface DatabaseFilter<Value> {
 	equals?: Value;
-	/** Rows whose column is `NULL` only match `not: null`, as in SQL. */
+	/** Never matches rows whose column is `NULL`, as in SQL. `not: null` matches all the others. */
 	not?: Value;
 	in?: readonly NonNullable<Value>[];
 	notIn?: readonly NonNullable<Value>[];

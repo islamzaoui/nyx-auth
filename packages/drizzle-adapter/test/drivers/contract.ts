@@ -76,8 +76,12 @@ async function expectAdapterError(promise: Promise<unknown>, operation: string, 
 	expect(error).toHaveProperty("cause", expect.any(Error));
 }
 
-/** Runs the behavior every driver must share against a real database. */
-export function testDriver(name: string, open: () => Promise<TestDatabase>, options: { skip?: boolean } = {}) {
+/**
+ * Runs the behavior every driver must share against a real database.
+ *
+ * @param options.abortsOnError - Whether a failed query makes the database undo the whole transaction.
+ */
+export function testDriver(name: string, open: () => Promise<TestDatabase>, options: { skip?: boolean; abortsOnError?: boolean } = {}) {
 	describe.skipIf(options.skip ?? false)(`${name} driver`, () => {
 		let database: TestDatabase;
 		let adapter: TestDatabase["adapter"];
@@ -224,6 +228,33 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 			});
 		});
 
+		test("queries of the same shape use their own values", async () => {
+			const { users } = adapter.tables;
+			for (const id of ["u1", "u2", "u3"]) await insertUser(id);
+			await users.update(equals("id", "u3"), { name: "Ada" });
+			const find = async (where: AdapterCondition, limit?: number, offset?: number) => {
+				const rows = await users.find({ where, columns: ["id"], orderBy: [{ column: "id", direction: "asc" }], limit, offset });
+				return rows.map(({ id }) => id);
+			};
+			const either = (a: string, b: string): AdapterCondition => ({ or: [equals("id", a), { and: [equals("email", b), equals("role", "member")] }] });
+
+			for (let i = 0; i < 2; i++) {
+				expect(await Promise.all(["u1", "u2", "missing"].map((id) => find(equals("id", id))))).toEqual([["u1"], ["u2"], []]);
+				expect(await find(either("u1", "u2@example.com"))).toEqual(["u1", "u2"]);
+				expect(await find(either("u2", "u3@example.com"))).toEqual(["u2", "u3"]);
+				expect(await find({ not: equals("id", "u2") })).toEqual(["u1", "u3"]);
+				expect(await find(equals("name", null))).toEqual(["u1", "u2"]);
+				expect(await find(equals("name", "Ada"))).toEqual(["u3"]);
+				expect(await find({ column: "id", operator: "in", value: ["u1", "u3"] })).toEqual(["u1", "u3"]);
+				expect(await find({ column: "id", operator: "in", value: ["u2"] })).toEqual(["u2"]);
+				expect(await find({ column: "id", operator: "gte", value: "u1" }, 1)).toEqual(["u1"]);
+				expect(await find({ column: "id", operator: "gte", value: "u1" }, 1, 1)).toEqual(["u2"]);
+			}
+			const at = (lastVerifiedAt: Date) => adapter.tables.sessions.find({ where: equals("lastVerifiedAt", lastVerifiedAt), columns: ["id"] });
+			await adapter.tables.sessions.insertMany([sessionRow("s1", "u1", after(1)), sessionRow("s2", "u1", after(2))]);
+			expect([await at(after(1)), await at(after(2)), await at(after(3))]).toEqual([[{ id: "s1" }], [{ id: "s2" }], []]);
+		});
+
 		test("wraps failed queries in an AdapterError", async () => {
 			const { users, sessions } = database.missingAdapter.tables;
 			const where = equals("id", "1");
@@ -348,6 +379,54 @@ export function testDriver(name: string, open: () => Promise<TestDatabase>, opti
 				expect(NyxError.is("USER_ALREADY_EXISTS", await rejection(failing))).toBe(true);
 				expect(await nyx.user.findUnique("email", "other@b.c")).toBeNull();
 				expect(await nyx.session.validateToken(token)).toEqual(value);
+			});
+
+			test("nyx.transaction never resolves without saving, even if the callback handles a failed query", async () => {
+				const nyx = createNyx();
+				await nyx.user.create({ email: "a@b.c" });
+				const transaction = nyx.transaction(async (tx) => {
+					await tx.user.create({ email: "other@b.c" });
+					await rejection(tx.user.create({ email: "a@b.c" }));
+				});
+
+				if (options.abortsOnError) {
+					expect(await rejection(transaction)).toMatchObject({ code: "ADAPTER_ERROR", cause: { code: "UNIQUE_VIOLATION" } });
+				} else {
+					await transaction;
+				}
+				expect((await nyx.user.findUnique("email", "other@b.c")) === null).toBe(options.abortsOnError ?? false);
+			});
+
+			test("reports a user that is deleted while their session is created, but not other failed references", async () => {
+				const nyx = createNyx();
+				const { id } = await nyx.user.create({ email: "a@b.c" });
+				const { users, sessions } = adapter.tables;
+				const createSession = (insert: typeof sessions.insert) => {
+					const racing: typeof adapter = { ...adapter, tables: { ...adapter.tables, sessions: { ...sessions, insert } } };
+					const mappers = { session: { mapSessionAttributes: () => ({}) }, user: { mapUserAttributes: () => ({}) } };
+					return rejection(new Nyx({ adapter: racing, ...mappers }).session.create(id, {}));
+				};
+
+				const cause = new AdapterError({ operation: "sessions.insert", code: "FOREIGN_KEY_VIOLATION", cause: new Error("another column") });
+				expect(await createSession(() => Promise.reject(cause))).toMatchObject({ code: "ADAPTER_ERROR", cause });
+
+				const deleted = await createSession(async (row) => {
+					await users.delete(equals("id", id));
+					return sessions.insert(row);
+				});
+				expect(deleted).toMatchObject({ code: "USER_NOT_FOUND" });
+			});
+
+			test("reports whether sessions were invalidated", async () => {
+				const nyx = createNyx();
+				const user = await nyx.user.create({ email: "a@b.c" });
+				const { value } = await nyx.session.create(user.id, {});
+				await nyx.session.create(user.id, {});
+
+				expect(await nyx.session.invalidate(value.id)).toBe(true);
+				expect(await nyx.session.invalidate(value.id)).toBe(false);
+				expect(await nyx.session.invalidateAll(user.id)).toBe(true);
+				expect(await nyx.session.invalidateAll(user.id)).toBe(false);
 			});
 		});
 	});

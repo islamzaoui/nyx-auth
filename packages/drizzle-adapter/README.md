@@ -243,8 +243,8 @@ The plugin tells which columns it needs, and a table that doesn't match is a typ
 | Synchronous SQLite drivers: `bun:sqlite`, `better-sqlite3`, `node:sqlite`, Durable Objects | All at once when the callback resolves, in a transaction |
 | Without transactions: Cloudflare D1, `neon-http`, `xata-http`, and proxies                 | One by one, and undone one by one if the callback throws |
 
-- **With synchronous SQLite drivers,** nothing stays open while the callback waits, so your own queries on `db` are never part of a transaction by accident. Each query repeats the previous changes of the transaction, so keep it to a few dozen queries. `createMany` counts as one per 999 values.
-- **Without transactions,** other requests can see changes before they are undone, and some are kept if the process stops halfway or if undoing one fails, which is logged. Use a driver with transactions if that matters.
+- **With synchronous SQLite drivers,** nothing stays open while the callback waits, so your own queries on `db` are never part of a transaction by accident. Each query repeats the previous changes of the transaction, so it gets slower as they add up: keep it to a few hundred queries. `createMany` counts as one per 30,000 values with `bun:sqlite` and `better-sqlite3`, 999 with the others, and 100 in Durable Objects.
+- **Without transactions,** other requests can see changes before they are undone, and some are kept if the process stops halfway or if undoing one fails, which is logged. Rows deleted by `ON DELETE CASCADE` don't come back either, such as a user's rows in the tables of plugins. Use a driver with transactions if that matters.
 
 ## Table requirements
 
@@ -291,9 +291,13 @@ Any other column throws a `NyxError` with the code `FIELD_NOT_UNIQUE`. That incl
 
 Some drivers, such as `bun:sqlite`, leave foreign keys off, including cascades. Enable them when connecting, as shown in [Create the adapter](#create-the-adapter).
 
+With `drizzle-orm/sqlite-proxy`, set the `codecs` option to those of the driver behind the proxy, e.g. `d1Codecs` from `drizzle-orm/d1`. Drizzle returns dates as numbers otherwise, which breaks sessions.
+
 ### MySQL
 
 MySQL has no `RETURNING`, so inserted rows are read back, in a transaction if the driver has them.
+
+Some drivers, such as Bun's, don't count rows that already have the new values, so the `count` of a plugin's `updateMany` leaves them out.
 
 ## Types
 

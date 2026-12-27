@@ -1,9 +1,10 @@
 import type { SessionColumns, UserColumns } from "@nyx-auth/core";
-import type { ColumnBaseConfig } from "drizzle-orm";
+import type { ColumnBaseConfig, Table } from "drizzle-orm";
 import { and, count, eq, getColumns, is, SQL, sql } from "drizzle-orm";
 import type { MySqlAsyncDatabase, MySqlColumn, MySqlTable, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
 import { alias, getTableConfig } from "drizzle-orm/mysql-core";
-import { type Driver, type Queries, type Row, supportsTransactions } from "../utils/adapter";
+import { type Driver, supportsTransactions } from "../utils/adapter";
+import type { Queries, Row, SelectOptions } from "../utils/statements";
 import { uniqueKeys } from "../utils/unique";
 
 /** A `NOT NULL` column holding `Data`. */
@@ -52,29 +53,35 @@ function createQueries(
 	db: MySqlAsyncDatabase<any, any>,
 	transaction: <Result>(run: (db: MySqlAsyncDatabase<any, any>) => Promise<Result>) => Promise<Result>
 ): Queries {
+	const select = (table: Table, { fields, joins, where, orderBy, limit, offset }: SelectOptions) => {
+		let query = db
+			.select(fields as Record<string, MySqlColumn>)
+			.from(table as MySqlTable)
+			.where(where)
+			.orderBy(...orderBy)
+			.$dynamic();
+		for (const join of joins) query = query.leftJoin(join.table as MySqlTable, join.on);
+		if (limit !== undefined) query = query.limit(limit);
+		if (offset !== undefined) query = query.offset(offset);
+		return query;
+	};
+
 	return {
-		select: (table, { fields, joins, where, orderBy, limit, offset }) => {
-			let query = db
-				.select(fields as Record<string, MySqlColumn>)
-				.from(table as MySqlTable)
-				.where(where)
-				.orderBy(...orderBy)
-				.$dynamic();
-			for (const join of joins) query = query.leftJoin(join.table as MySqlTable, join.on);
-			if (limit !== undefined) query = query.limit(limit);
-			if (offset !== undefined) query = query.offset(offset);
-			return query;
+		select(table, options) {
+			const query = select(table, options).prepare();
+			return (values) => query.execute(values);
 		},
-		count: async (table, where) => {
-			const [row] = await db
+		count(table, where) {
+			const query = db
 				.select({ count: count() })
 				.from(table as MySqlTable)
-				.where(where);
-			return row?.count ?? 0;
+				.where(where)
+				.prepare();
+			return async (values) => (await query.execute(values))[0]?.count ?? 0;
 		},
 		// MySQL has no RETURNING, so the inserted row is read back, in the same
 		// transaction for a concurrent delete or replica lag not to hide it
-		insert: (target, row) =>
+		insert: (target, row) => () =>
 			transaction(async (tx) => {
 				const table = target as MySqlTable;
 				const values = await withKeyDefaults(tx, table, row);
@@ -86,15 +93,22 @@ function createQueries(
 					.limit(1);
 				return inserted;
 			}),
-		insertMany: (table, rows) => db.insert(table as MySqlTable).values(rows),
-		update: async (table, where, values) =>
-			affectedRows(
-				await db
-					.update(table as MySqlTable)
-					.set(values)
-					.where(where)
-			),
-		delete: async (table, where) => affectedRows(await db.delete(table as MySqlTable).where(where)),
+		insertMany: (table, rows) => () => db.insert(table as MySqlTable).values(rows),
+		update(table, where, values) {
+			const query = db
+				.update(table as MySqlTable)
+				.set(values)
+				.where(where)
+				.prepare();
+			return async (values) => affectedRows(await query.execute(values));
+		},
+		delete(table, where) {
+			const query = db
+				.delete(table as MySqlTable)
+				.where(where)
+				.prepare();
+			return async (values) => affectedRows(await query.execute(values));
+		},
 	};
 }
 
@@ -130,18 +144,20 @@ export function createMySQLDriver(db: MySqlAsyncDatabase<any, any>): Driver {
 		config: (table) => getTableConfig(table as MySqlTable),
 		alias: (table, name) => alias(table as MySqlTable, name),
 		queries: createQueries(db, (run) => (transactions ? db.transaction(run) : run(db))),
-		...(transactions && { transaction: (run) => db.transaction((tx) => run(createQueries(tx, (run) => run(tx)))) }),
+		...(transactions && { transaction: (run) => db.transaction((tx) => run({ queries: createQueries(tx, (run) => run(tx)) })) }),
+		// They read the values, to find the inserted row
+		bindsInserts: false,
 		maxParameters: 30_000,
 	};
 }
 
 // MySQL drivers report affected rows differently: the mysql2 driver returns a
-// `[ResultSetHeader, FieldPacket[]]` tuple (affectedRows on the header), while
-// other drivers (e.g. PlanetScale) return a plain object with `affectedRows`
-// or `rowsAffected`. Normalize both shapes so delete results are correct
-// regardless of the driver.
+// `[ResultSetHeader, FieldPacket[]]` tuple (affectedRows on the header), Bun's an
+// array of rows with `affectedRows` as a property, and others (e.g. PlanetScale) a
+// plain object with `affectedRows` or `rowsAffected`. Normalize these shapes so
+// that results are correct regardless of the driver.
 export function affectedRows(result: unknown): number {
-	const header: unknown = Array.isArray(result) ? result[0] : result;
+	const header: unknown = Array.isArray(result) && !("affectedRows" in result) ? result[0] : result;
 	if (typeof header !== "object" || header === null) return 0;
 	if ("affectedRows" in header && typeof header.affectedRows === "number") return header.affectedRows;
 	if ("rowsAffected" in header && typeof header.rowsAffected === "number") return header.rowsAffected;

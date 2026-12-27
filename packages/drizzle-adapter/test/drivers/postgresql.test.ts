@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { PGlite } from "@electric-sql/pglite";
 import { bytea, integer, pgSchema, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
@@ -125,7 +125,7 @@ async function open(): Promise<TestDatabase> {
 	};
 }
 
-testDriver("postgresql", open);
+testDriver("postgresql", open, { abortsOnError: true });
 
 test("postgresql driver joins same-named tables in different schemas", async () => {
 	const users = pgSchema("a").table("entries", { id: text("id").primaryKey() });
@@ -141,5 +141,21 @@ test("postgresql driver joins same-named tables in different schemas", async () 
 	const joins = [{ as: "$user", table: "users", column: "userId", references: "id", columns: ["id"] }];
 	const found: object[] = await adapter.tables.sessions.find({ columns: ["id", "userId"], joins });
 	expect(found).toEqual([{ id: "s1", userId: "u1", $user: { id: "u1" } }]);
+	await client.close();
+});
+
+test("postgresql driver never names its statements, which connection poolers may not support", async () => {
+	const client = await PGlite.create();
+	await client.exec("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT, role TEXT NOT NULL DEFAULT 'member')");
+	const db = drizzle({ client });
+	const session: { prepareQuery(...args: unknown[]): unknown } = Reflect.get(db, "session");
+	const prepareQuery = spyOn(session, "prepareQuery");
+	const adapter = postgresAdapter({ db, tables: { sessions, users } });
+
+	const find = (id: string) => adapter.tables.users.find({ where: { column: "id", operator: "eq", value: id }, columns: ["id"] });
+	expect(await Promise.all([find("u1"), find("u2")])).toEqual([[], []]);
+
+	// Built once, with the name as the third argument
+	expect(prepareQuery.mock.calls.map((args) => args[2])).toEqual([false]);
 	await client.close();
 });

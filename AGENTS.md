@@ -5,7 +5,7 @@
 - **Monorepo Tool**: Turborepo
 - **Versioning**: Tegami
 - **Type Checking**: `bun check` (`bun typecheck` runs it in every package)
-- **Testing**: `bun test` from the root runs every workspace. The packages import each other's build output, so run `bun run build` first after changing one. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306`) is set
+- **Testing**: `bun test` from the root runs every workspace. The packages import each other's build output, so run `bun run build` first after changing one. The MySQL driver tests are skipped unless `TEST_MYSQL_URL` (e.g. `mysql://root:root@localhost:3306?allowPublicKeyRetrieval=true`) is set
 - **Linting & Formatting**: Biome (`bun lint` checks, `bun lint:fix` fixes and formats)
 
 ---

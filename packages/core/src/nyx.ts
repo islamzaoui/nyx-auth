@@ -31,9 +31,9 @@ export interface NyxOptions<
 	/** The database adapter used to persist sessions and users. */
 	adapter: A;
 	/**
-	 * Receives the failures of best-effort writes and the reasons session
-	 * tokens are rejected, e.g. `console`. Errors thrown to the application
-	 * are not logged.
+	 * Receives the failures of best-effort writes, the changes that could not
+	 * be undone, and the reasons tokens and passwords are rejected, e.g.
+	 * `console`. Errors thrown to the application are not logged.
 	 *
 	 * @defaultValue `undefined`, nothing is logged
 	 */
@@ -170,7 +170,7 @@ export class Nyx<
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
 	 * @throws {Error} If a `session` time span is less than or equal to zero, if `activityCheckInterval` is greater than or equal to `inactivityTimeout`, if `inactivityTimeout` is greater than or equal to `absoluteTimeout`, or if `accessToken.expiresIn` is under a second or not less than both timeouts.
-	 * @throws {NyxError} With the code `JWT_ERROR` if `accessToken.key` is unsuitable, with a `JWTError` as the `cause`, or `PLUGIN_ERROR` if two plugins have the same id, with a `NyxPluginError` as the `cause`.
+	 * @throws {NyxError} With the code `JWT_ERROR` if `accessToken.key` is unsuitable, with a `JWTError` as the `cause`, or `PLUGIN_ERROR` if two plugins have the same id, or if a plugin's table is missing from the adapter or is the users or sessions table, with a `NyxPluginError` as the `cause`.
 	 */
 	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs, Plugins>) {
 		const { absoluteTimeout } = options.session;
@@ -264,6 +264,9 @@ export class Nyx<
 	 * Use `tx` for everything in the callback, and don't do anything else in it
 	 * that can't be done twice, such as sending an email: it runs again if
 	 * concurrent changes got in the way.
+	 *
+	 * Don't handle the error of a failed query and carry on: PostgreSQL undoes
+	 * the whole transaction after one, which then throws.
 	 *
 	 * ### Example
 	 *

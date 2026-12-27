@@ -1,8 +1,31 @@
 import { AdapterError } from "@nyx-auth/core";
-import type { Queries, Returned, Row } from "./adapter";
+import type { Table } from "drizzle-orm";
+import type { Returned, Row } from "./statements";
 
-/** Runs a synchronous callback in a transaction, which is rolled back if it throws. */
-type Transact = <Result>(run: (queries: Queries) => Result) => Result;
+/** The parts of a synchronous driver that are needed to repeat changes. */
+export interface ReplayDriver {
+	/** Runs a synchronous callback in a transaction, which is rolled back if it throws. Every query on the connection is part of it. */
+	transact(run: () => void): void;
+	/** Builds an insert of rows that were read from the table. */
+	insertStored(table: Table, rows: Row[]): () => void;
+	maxParameters: number;
+}
+
+/** Runs the queries of a transaction. */
+export interface Replay {
+	read<Result>(query: () => Returned<Result>): Returned<Result>;
+	insert(table: Table, query: () => Returned<Row | undefined>): Row | undefined;
+	/** The query has to return the stored rows. */
+	insertMany(table: Table, query: () => Returned<unknown>): void;
+	/** The query returns the number of rows it applies to. */
+	change(query: () => Returned<number>): number;
+}
+
+interface Change {
+	run(): void;
+	/** Set for inserts, to merge them with the next ones. */
+	inserted?: { table: Table; rows: Row[] };
+}
 
 /** Thrown to roll back a transaction whose result is already known. */
 const ROLLBACK = Symbol("rollback");
@@ -19,16 +42,19 @@ const ROLLBACK = Symbol("rollback");
  * repeating the previous changes, and is rolled back right away. Once the
  * callback resolves, all of the changes are repeated and saved at once.
  *
+ * This makes a transaction slower with each change, so repeating them has to be
+ * cheap: queries are only built once, and inserts in a row are merged.
+ *
  * Others may change the same rows in the meantime. If repeating a change then
  * has another result, a `CONFLICT` is thrown to run the callback again.
  */
-export async function runReplayed<Result>(queries: Queries, transact: Transact, run: (queries: Queries) => Promise<Result>): Promise<Result> {
-	const changes: ((queries: Queries) => void)[] = [];
+export async function runReplayed<Result>(driver: ReplayDriver, run: (replay: Replay) => Promise<Result>): Promise<Result> {
+	const changes: Change[] = [];
 
-	const repeat = (queries: Queries) => {
+	const repeat = () => {
 		for (const change of changes) {
 			try {
-				change(queries);
+				change.run();
 			} catch (cause) {
 				throw new AdapterError({ operation: "transaction", code: "CONFLICT", cause });
 			}
@@ -36,12 +62,12 @@ export async function runReplayed<Result>(queries: Queries, transact: Transact, 
 	};
 
 	/** Runs a query after the previous changes, and rolls everything back. */
-	function preview<Output>(query: (queries: Queries) => Returned<Output>): Output {
+	function preview<Output>(query: () => Returned<Output>): Output {
 		let output: { value: Output } | undefined;
 		try {
-			transact((queries) => {
-				repeat(queries);
-				output = { value: sync(query(queries)) };
+			driver.transact(() => {
+				repeat();
+				output = { value: sync(query()) };
 				throw ROLLBACK;
 			});
 		} catch (error) {
@@ -51,47 +77,56 @@ export async function runReplayed<Result>(queries: Queries, transact: Transact, 
 		return output.value;
 	}
 
-	const read = <Output>(query: (queries: Queries) => Returned<Output>) => (changes.length === 0 ? query(queries) : preview(query));
-
 	/** Repeats an insert with the stored rows, whose generated values the callback may have used. */
-	const repeatInsert = (table: Parameters<Queries["insertMany"]>[0], rows: Row[]) => {
-		changes.push((queries) => {
-			queries.insertMany(table, rows);
+	const repeatInsert = (table: Table, inserted: Row[]) => {
+		let rows = inserted;
+		// Only merged with as many rows or fewer, so that each row is merged a few times rather than with every insert
+		for (let last = changes.at(-1)?.inserted; last?.table === table && last.rows.length <= rows.length; last = changes.at(-1)?.inserted) {
+			const merged = [...last.rows, ...rows];
+			if (merged.length * Object.keys(merged[0] ?? {}).length > driver.maxParameters) break;
+			rows = merged;
+			changes.pop();
+		}
+		// Built when it is first repeated, as it may be merged before
+		let insert: (() => void) | undefined;
+		changes.push({
+			run() {
+				insert ??= driver.insertStored(table, rows);
+				insert();
+			},
+			inserted: { table, rows },
 		});
 	};
 
-	const expectCount = (count: Returned<number>, expected: number) => {
-		if (count !== expected) throw new Error(`A change applies to ${String(count)} rows instead of ${expected}`);
-	};
-
 	const result = await run({
-		select: (table, options) => read((queries) => queries.select(table, options)),
-		count: (table, where) => read((queries) => queries.count(table, where)),
-		insert(table, row) {
-			const inserted = preview((queries) => queries.insert(table, row));
+		read: (query) => (changes.length === 0 ? query() : preview(query)),
+		insert(table, query) {
+			const inserted = preview(query);
 			if (inserted) repeatInsert(table, [inserted]);
 			return inserted;
 		},
-		insertMany(table, rows) {
-			repeatInsert(table, preview((queries) => queries.insertMany(table, rows)) as Row[]);
+		insertMany(table, query) {
+			const inserted = preview(query);
+			if (!Array.isArray(inserted)) throw new Error("The inserted rows were not returned");
+			if (inserted.length > 0) repeatInsert(table, inserted);
 		},
-		update(table, where, values) {
-			const count = preview((queries) => queries.update(table, where, values));
-			changes.push((queries) => expectCount(queries.update(table, where, values), count));
-			return count;
-		},
-		delete(table, where) {
-			const count = preview((queries) => queries.delete(table, where));
-			changes.push((queries) => expectCount(queries.delete(table, where), count));
-			return count;
+		change(query) {
+			const expected = preview(query);
+			changes.push({
+				run() {
+					const count = sync(query());
+					if (count !== expected) throw new Error(`A change applies to ${count} rows instead of ${expected}`);
+				},
+			});
+			return expected;
 		},
 	});
 
-	if (changes.length > 0) transact(repeat);
+	if (changes.length > 0) driver.transact(repeat);
 	return result;
 }
 
-/** The queries given to `transact` are synchronous, which their types can't tell. */
+/** The queries are synchronous, which their types can't tell. */
 function sync<Output>(output: Returned<Output>): Output {
 	if (typeof output === "object" && output !== null && "then" in output) throw new Error("The driver is not synchronous");
 	return output;

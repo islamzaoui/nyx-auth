@@ -113,7 +113,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 * Fetches a user by a unique field and returns the public user shape.
 	 *
 	 * Every stored field is accepted by the types, since they can't tell which
-	 * ones are unique. The adapter rejects the others when called.
+	 * ones are unique. The others are rejected when called.
 	 *
 	 * ### Example
 	 *

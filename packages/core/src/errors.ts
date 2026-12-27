@@ -9,8 +9,9 @@ import { AdapterError } from "./adapter/error";
  * - `USER_NOT_FOUND`: the user to create a session for does not exist.
  * - `USER_IN_USE`: the user cannot be deleted because other records still
  *   depend on it.
- * - `FIELD_NOT_UNIQUE`: `findUnique` was called with a field that is not unique,
- *   which is a mistake in the code. The `cause` names the field.
+ * - `FIELD_NOT_UNIQUE`: a user, or a row of a plugin's table, was looked up by a
+ *   field that is not unique, which is a mistake in the code. The `cause` names
+ *   the field.
  * - `ACCESS_TOKENS_DISABLED`: an access token method was called without
  *   configuring `session.accessToken`, which is a mistake in the code.
  * - `JWT_ERROR`: a JWT was rejected, or the key to sign and verify them is
@@ -37,7 +38,7 @@ const MESSAGES: Record<NyxErrorCode, string> = {
 	USER_ALREADY_EXISTS: "A user with the same unique attributes already exists",
 	USER_NOT_FOUND: "The user does not exist",
 	USER_IN_USE: "The user cannot be deleted because other records depend on it",
-	FIELD_NOT_UNIQUE: "Users can only be looked up by a unique field",
+	FIELD_NOT_UNIQUE: "Rows can only be looked up by a unique field",
 	ACCESS_TOKENS_DISABLED: "Access tokens are not configured, set the session.accessToken option",
 	JWT_ERROR: "The JWT or its key is invalid",
 	PLUGIN_ERROR: "A plugin failed to complete the operation",

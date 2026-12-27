@@ -1,3 +1,4 @@
+import { AdapterError } from "../adapter/error";
 import type { Attributes, SessionColumns, UserColumns } from "../adapter/models";
 import { type Store, sessionAttributes } from "../adapter/store";
 import { NyxError, toNyxError } from "../errors";
@@ -123,6 +124,7 @@ export class SessionAPI<
 				value: this.toNyxSession(insertResult, user),
 			};
 		} catch (cause) {
+			if (await this.isUserMissing(userId, cause)) throw new NyxError({ code: "USER_NOT_FOUND", cause });
 			throw toNyxError(cause);
 		}
 	}
@@ -417,6 +419,17 @@ export class SessionAPI<
 			if (Object.keys(data).length > 0) await this.store.sessions.updateMany({ where: { id: sessionId }, data });
 		} catch (cause) {
 			throw toNyxError(cause);
+		}
+	}
+
+	/** Whether a session could not be inserted because its user was deleted in the meantime, rather than for another foreign key. */
+	private async isUserMissing(userId: string, cause: unknown): Promise<boolean> {
+		if (!(cause instanceof AdapterError) || cause.code !== "FOREIGN_KEY_VIOLATION") return false;
+		try {
+			return (await this.store.users.findUnique({ where: { id: userId }, select: { id: true } })) === null;
+		} catch {
+			// PostgreSQL rejects any other query of a transaction that failed
+			return false;
 		}
 	}
 

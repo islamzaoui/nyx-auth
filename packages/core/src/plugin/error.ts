@@ -12,7 +12,14 @@ export class NyxPluginError extends Error {
 	override readonly name = "NyxPluginError";
 	/** The id of the plugin that failed. */
 	readonly plugin: string;
-	/** The reason: one of the codes documented by the plugin, `DUPLICATE_ID` if `new Nyx` was given two plugins with the same id, `MISSING_TABLE` if the adapter doesn't have a table the plugin needs, or `RESERVED_TABLE` if it asked for the users or sessions table.db` with wrong arguments. */
+	/**
+	 * The reason: one of the codes documented by the plugin, or one of these when
+	 * thrown by `new Nyx`:
+	 *
+	 * - `DUPLICATE_ID`: two plugins have the same id.
+	 * - `MISSING_TABLE`: the adapter doesn't have a table the plugin needs.
+	 * - `RESERVED_TABLE`: the plugin asked for the users or sessions table.
+	 */
 	readonly code: string;
 
 	constructor(opt: { plugin: string; code: string; message?: string; cause?: unknown }) {

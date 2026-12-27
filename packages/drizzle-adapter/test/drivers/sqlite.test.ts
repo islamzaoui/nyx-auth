@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { drizzle as drizzleD1 } from "drizzle-orm/d1";
+import { d1Codecs, drizzle as drizzleD1 } from "drizzle-orm/d1";
 import { blob, integer, primaryKey, type SQLiteAsyncDatabase, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { drizzle as drizzleProxy } from "drizzle-orm/sqlite-proxy";
 
 import { sqliteAdapter } from "../../src/sqlite";
 import type { TestDatabase } from "./contract";
@@ -129,6 +130,25 @@ async function open(connect: (client: Database) => SQLiteAsyncDatabase<any, any,
 
 testDriver("bun:sqlite", () => open((client) => drizzle({ client })));
 testDriver("Cloudflare D1", () => open((client) => drizzleD1(fakeD1(client))));
+testDriver("sqlite-proxy", () => open((client) => drizzleProxy(statelessProxy(client), { codecs: d1Codecs })));
+
+/** Like an HTTP proxy, may run each query on another connection, so a transaction can't span several. */
+function statelessProxy(client: Database): Parameters<typeof drizzleProxy>[0] {
+	const prepare = async (sql: string) => {
+		await Bun.sleep(0);
+		if (/^\s*(begin|commit|rollback|savepoint)/i.test(sql)) throw new Error("Transactions can't span several requests");
+		return client.query<Record<string, unknown>, never[]>(sql);
+	};
+	const all = async (sql: string, params: unknown[], mode?: string): Promise<any[]> => {
+		const statement = await prepare(sql);
+		return mode === "object" ? statement.all(...(params as never[])) : statement.values(...(params as never[]));
+	};
+	return {
+		all,
+		get: async (sql: string, params: unknown[], mode?: string) => (await all(sql, params, mode))[0],
+		run: async (sql: string, params: unknown[]) => (await prepare(sql)).run(...(params as never[])),
+	};
+}
 
 /** Has the limits of D1: no transactions, and at most 100 parameters. */
 function fakeD1(client: Database): Parameters<typeof drizzleD1>[0] {
@@ -204,5 +224,96 @@ describe("bun:sqlite transactions", () => {
 
 		expect(rows).toHaveLength(3);
 		expect(await tables.log.find({ columns: ["id", "token"] })).toEqual(rows ?? []);
+	});
+
+	test("keep the order of changes, whatever inserts are merged", async () => {
+		const { transaction, tables } = setup();
+		const user = (id: string, email = `${id}@b.c`) => ({ id, email });
+		const all = { columns: ["id", "email", "name"], orderBy: [{ column: "id", direction: "asc" }] } as const;
+
+		const seen = await transaction?.(async (tx) => {
+			for (const id of ["a", "b", "c", "d", "e"]) await tx.users.insert(user(id));
+			await tx.log.insert({ token: "between" });
+			await tx.users.update({ column: "id", operator: "eq", value: "a" }, { email: "moved@b.c" });
+			// Takes the email that was just freed, so it can't be merged with the inserts before the update
+			await tx.users.insert(user("f", "a@b.c"));
+			await tx.users.delete({ column: "id", operator: "eq", value: "b" });
+			await tx.users.insertMany([user("b", "again@b.c"), user("g")]);
+			await tx.users.insert({ ...user("h"), name: "Ada" });
+			// A failed query leaves the others as they are
+			await expect(tx.users.insert(user("a"))).rejects.toThrow();
+			return tx.users.find(all);
+		});
+
+		expect(seen?.map(({ id, email }) => `${id} ${email}`)).toEqual([
+			"a moved@b.c",
+			"b again@b.c",
+			"c c@b.c",
+			"d d@b.c",
+			"e e@b.c",
+			"f a@b.c",
+			"g g@b.c",
+			"h h@b.c",
+		]);
+		expect(await tables.users.find(all)).toEqual(seen ?? []);
+		expect(await tables.log.count()).toBe(1);
+	});
+
+	test("repeat inserts in a few statements, not one each", async () => {
+		const { db, transaction, tables } = setup();
+		const session: { prepareQuery(...args: unknown[]): unknown } = Reflect.get(db, "session");
+		const prepareQuery = spyOn(session, "prepareQuery");
+
+		await transaction?.(async (tx) => {
+			for (let i = 0; i < 256; i++) await tx.users.insert({ id: `u${i}`, email: `${i}@b.c` });
+		});
+
+		expect(await tables.users.count()).toBe(256);
+		// One to run each insert, one to repeat it, and one for the count. Repeating without merging would build 256 * 255 / 2
+		expect(prepareQuery.mock.calls.length).toBeLessThanOrEqual(2 * 256 + 1);
+	});
+
+	test("count the rows that match, not those of triggers and cascades", async () => {
+		const { db } = setup();
+		const client = db.$client;
+		client.run("PRAGMA foreign_keys = ON");
+		client.run("CREATE TABLE parents (id TEXT PRIMARY KEY, name TEXT)");
+		client.run("CREATE TABLE children (id INTEGER PRIMARY KEY, parent TEXT REFERENCES parents (id) ON DELETE CASCADE)");
+		client.run("CREATE TRIGGER renamed AFTER UPDATE ON parents BEGIN INSERT INTO children (parent) VALUES (new.id); END");
+		const parents = sqliteTable("parents", { id: text().primaryKey(), name: text() });
+		const adapter = sqliteAdapter({ db, tables: { sessions, users, parents } });
+		await adapter.tables.parents.insertMany([{ id: "a" }, { id: "b" }]);
+
+		const byId = (id: string) => ({ column: "id", operator: "eq", value: id }) as const;
+		const change = async ({ parents }: typeof adapter.tables) => [
+			await parents.update({ or: [byId("a"), byId("b")] }, { name: "Ada" }),
+			await parents.update(byId("a"), { name: "Ada" }),
+			await parents.delete(byId("a")),
+			await parents.delete(byId("a")),
+		];
+
+		// Repeated in the transaction, where another count would be a conflict
+		const undone = adapter.transaction?.(async (tx) => {
+			expect(await change(tx)).toEqual([2, 1, 1, 0]);
+			throw new Error("undo");
+		});
+		await expect(undone).rejects.toThrow("undo");
+		expect(await change(adapter.tables)).toEqual([2, 1, 1, 0]);
+	});
+
+	test("share the queries that are already built", async () => {
+		const { db, transaction } = setup();
+		const change = () =>
+			transaction?.(async (tx) => {
+				await tx.users.insert({ id: "a", email: "a@b.c" });
+				await tx.users.update({ column: "id", operator: "eq", value: "a" }, { name: null });
+				await tx.users.delete({ column: "id", operator: "eq", value: "a" });
+			});
+		await change();
+
+		const session: { prepareQuery(...args: unknown[]): unknown } = Reflect.get(db, "session");
+		const prepareQuery = spyOn(session, "prepareQuery");
+		await change();
+		expect(prepareQuery).not.toHaveBeenCalled();
 	});
 });

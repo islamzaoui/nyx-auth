@@ -1,38 +1,11 @@
-import type { Adapter, AdapterCondition, AdapterTable, AdapterTables, TableAttributes } from "@nyx-auth/core";
+import type { Adapter, AdapterTable, AdapterTables, TableAttributes } from "@nyx-auth/core";
 import { AdapterError } from "@nyx-auth/core";
-import type { Column, SQL, Table } from "drizzle-orm";
-import { and, asc, desc, entityKind, eq, getColumns, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, notInArray, or } from "drizzle-orm";
+import type { Table } from "drizzle-orm";
+import { entityKind, getColumns } from "drizzle-orm";
 import { type Dialect, toAdapterError } from "./errors";
+import type { Replay } from "./replay";
+import { createStatements, type Queries, type Returned, type Row, type Statements } from "./statements";
 import { type UniqueConfig, uniqueKeys } from "./unique";
-
-export type Row = Record<string, unknown>;
-
-/** What a query returns: directly from the synchronous SQLite drivers, in a promise from the others. */
-export type Returned<Result> = Result | PromiseLike<Result>;
-
-export interface SelectOptions {
-	/** The columns to return, or groups of them for each joined table. */
-	fields: Record<string, Column | Record<string, Column>>;
-	joins: { table: Table; on: SQL }[];
-	where: SQL | undefined;
-	orderBy: SQL[];
-	limit: number | undefined;
-	offset: number | undefined;
-}
-
-/** The queries each dialect writes in its own way, on a connection or a transaction. */
-export interface Queries {
-	select(table: Table, options: SelectOptions): Returned<Row[]>;
-	count(table: Table, where: SQL | undefined): Returned<number>;
-	/** Returns the stored row, if it could be read. */
-	insert(table: Table, row: Row): Returned<Row | undefined>;
-	/** Can return the stored rows. */
-	insertMany(table: Table, rows: Row[]): Returned<unknown>;
-	/** Returns the number of rows that matched. */
-	update(table: Table, where: SQL, values: Row): Returned<number>;
-	/** Returns the number of rows deleted. */
-	delete(table: Table, where: SQL): Returned<number>;
-}
 
 export interface Driver {
 	dialect: Dialect;
@@ -42,12 +15,24 @@ export interface Driver {
 	alias(table: Table, name: string): Table;
 	queries: Queries;
 	/** Left out if the driver has no transactions, for nyx-auth to undo the changes itself. */
-	transaction?<Result>(run: (queries: Queries) => Promise<Result>): Promise<Result>;
+	transaction?<Result>(run: (tx: Transaction) => Promise<Result>): Promise<Result>;
+	/** Whether the row given to `Queries.insert` can contain placeholders. */
+	bindsInserts: boolean;
 	maxParameters: number;
 }
 
+/** Where the queries of a transaction run. */
+export type Transaction = { queries: Queries } | { replay: Replay };
+
 /** Drivers that run each query in its own HTTP request, or in its own transaction. */
-const WITHOUT_TRANSACTIONS = new Set(["SQLiteD1Session", "NeonHttpSession", "XataHttpSession", "PgRemoteSession", "MySqlRemoteSession"]);
+const WITHOUT_TRANSACTIONS = new Set([
+	"SQLiteD1Session",
+	"NeonHttpSession",
+	"XataHttpSession",
+	"PgRemoteSession",
+	"MySqlRemoteSession",
+	"SQLiteRemoteSession",
+]);
 
 export function supportsTransactions(db: object): boolean {
 	return !WITHOUT_TRANSACTIONS.has(sessionKind(db));
@@ -68,13 +53,15 @@ function backOff(attempt: number): Promise<void> {
 }
 
 export function createAdapter<Tables extends TableAttributes>(driver: Driver, tables: Record<string, Table>): Adapter<Tables> {
-	const createTables = (queries: Queries, onConflict?: (error: AdapterError) => void) => {
-		const context = { driver, queries, tables, onConflict };
+	const createAll = (queries: Queries, reuse: boolean) =>
+		Object.entries(tables).map(([name, table]) => [name, createStatements(driver, queries, tables, table, reuse)] as const);
+	const statements = createAll(driver.queries, true);
+
+	const createTables = (all: typeof statements, transaction?: TransactionContext) =>
 		// The rows are typed from the tables by the factories
-		return Object.fromEntries(
-			Object.entries(tables).map(([name, table]) => [name, createTable(context, name, table)])
+		Object.fromEntries(
+			all.map(([name, statements]) => [name, createTable(driver, name, statements, transaction)])
 		) as object as AdapterTables<Tables>;
-	};
 
 	async function transaction<Result>(
 		begin: NonNullable<Driver["transaction"]>,
@@ -82,17 +69,21 @@ export function createAdapter<Tables extends TableAttributes>(driver: Driver, ta
 	): Promise<Result> {
 		for (let attempt = 1; ; attempt++) {
 			let conflict: AdapterError | undefined;
+			let aborted: AdapterError | undefined;
 			let thrown: { error: unknown } | undefined;
 			try {
-				return await begin(async (queries) => {
+				return await begin(async (tx) => {
+					const onError = (error: AdapterError) => {
+						if (error.code === "CONFLICT") conflict ??= error;
+						// PostgreSQL then undoes everything on commit, which some drivers don't report
+						else if (driver.dialect === "postgres") aborted ??= error;
+					};
 					try {
 						const result = await run(
-							createTables(queries, (error) => {
-								conflict ??= error;
-							})
+							"replay" in tx ? createTables(statements, { onError, replay: tx.replay }) : createTables(createAll(tx.queries, false), { onError })
 						);
 						// Its changes are lost, even if `run` handled the error
-						if (conflict) throw conflict;
+						if (conflict ?? aborted) throw conflict ?? aborted;
 						return result;
 					} catch (error) {
 						thrown = { error };
@@ -111,7 +102,7 @@ export function createAdapter<Tables extends TableAttributes>(driver: Driver, ta
 
 	const begin = driver.transaction;
 	return {
-		tables: createTables(driver.queries),
+		tables: createTables(statements),
 		maxParameters: driver.maxParameters,
 		...(begin && { transaction: <Result>(run: (tables: AdapterTables<Tables>) => Promise<Result>) => transaction(begin, run) }),
 	};
@@ -121,16 +112,14 @@ function wrapError(driver: Driver, operation: string, cause: unknown): AdapterEr
 	return cause instanceof AdapterError ? cause : toAdapterError(driver.dialect, operation, cause);
 }
 
-interface TableContext {
-	driver: Driver;
-	queries: Queries;
-	tables: Record<string, Table>;
-	/** Set in a transaction, which has to be run again after a conflict. */
-	onConflict: ((error: AdapterError) => void) | undefined;
+interface TransactionContext {
+	/** Receives the failures of queries, as the transaction has to be run again after a conflict. */
+	onError(error: AdapterError): void;
+	replay?: Replay;
 }
 
-function createTable({ driver, queries, tables, onConflict }: TableContext, name: string, table: Table): AdapterTable {
-	const columns = getColumns(table);
+function createTable(driver: Driver, name: string, statements: Statements, { onError, replay }: Partial<TransactionContext> = {}): AdapterTable {
+	const { table } = statements;
 
 	async function run<Result>(method: string, query: () => Returned<Result>): Promise<Result> {
 		for (let attempt = 1; ; attempt++) {
@@ -138,106 +127,37 @@ function createTable({ driver, queries, tables, onConflict }: TableContext, name
 				return await query();
 			} catch (cause) {
 				const error = wrapError(driver, `${name}.${method}`, cause);
-				if (error.code !== "CONFLICT") throw error;
-				onConflict?.(error);
-				if (onConflict || attempt === MAX_ATTEMPTS) throw error;
+				onError?.(error);
+				if (error.code !== "CONFLICT" || onError || attempt === MAX_ATTEMPTS) throw error;
 			}
 			await backOff(attempt);
 		}
 	}
 
+	const read = <Result>(query: () => Returned<Result>) => (replay ? replay.read(query) : query());
+	const change = (query: () => Returned<number>) => (replay ? replay.change(query) : query());
+
 	return {
-		describe: () => ({ columns: Object.keys(columns), uniqueKeys: uniqueKeys(table, driver.config(table)) }),
-		find: ({ where, columns: names, joins = [], orderBy = [], limit, offset }) =>
+		describe: () => ({ columns: Object.keys(getColumns(table)), uniqueKeys: uniqueKeys(table, driver.config(table)) }),
+		find: (query) =>
 			run("find", async () => {
-				const own = pick(columns, names);
-				const joined = joins.map(({ as, table: target, column, references, columns: names }) => {
-					const targetTable = tables[target];
-					if (!targetTable) throw new Error(`There is no table named "${target}"`);
-					// Under another name, as a table can be joined to itself
-					const table = driver.alias(targetTable, `nyx_${as.replaceAll(/\W/g, "")}`);
-					const targetColumns = getColumns(table);
-					return { as, table, on: eq(getColumn(columns, column), getColumn(targetColumns, references)), columns: pick(targetColumns, names) };
-				});
-				const rows = await queries.select(table, {
-					// Drizzle only returns `null` for a joined table without a match if its columns are grouped
-					fields: joined.length > 0 ? { $row: own, ...Object.fromEntries(joined.map(({ as, columns }) => [as, columns])) } : own,
-					joins: joined,
-					where: where && toSQL(columns, where),
-					orderBy: orderBy.map(({ column, direction }) => (direction === "asc" ? asc : desc)(getColumn(columns, column))),
-					// Databases other than PostgreSQL only accept an offset along with a limit
-					limit: limit ?? (offset === undefined ? undefined : Number.MAX_SAFE_INTEGER),
-					offset,
-				});
-				return joined.length > 0 ? rows.map(({ $row, ...others }) => ({ ...(Object($row) as Row), ...others })) : rows;
+				const rows = await read(statements.find(query));
+				return query.joins?.length ? rows.map(({ $row, ...others }) => Object.assign($row as Row, others)) : rows;
 			}),
-		count: (where) => run("count", () => queries.count(table, where && toSQL(columns, where))),
+		count: (where) => run("count", () => read(statements.count(where))),
 		insert: (row) =>
 			run("insert", async () => {
-				const inserted = await queries.insert(table, withDefaults(columns, row));
+				const query = statements.insert(row);
+				const inserted = await (replay ? replay.insert(table, query) : query());
 				if (inserted) return inserted;
 				throw new Error("The inserted row could not be read back");
 			}),
 		insertMany: (rows) =>
 			run("insertMany", async () => {
-				await queries.insertMany(
-					table,
-					rows.map((row) => withDefaults(columns, row))
-				);
+				const query = statements.insertMany(rows);
+				await (replay ? replay.insertMany(table, query) : query());
 			}),
-		update: (where, values) => run("update", () => queries.update(table, toSQL(columns, where), withUpdates(columns, values))),
-		delete: (where) => run("delete", () => queries.delete(table, toSQL(columns, where))),
+		update: (where, values) => run("update", () => change(statements.update(where, values))),
+		delete: (where) => run("delete", () => change(statements.delete(where))),
 	};
-}
-
-/** Sets the values Drizzle would generate, so that they are known, and the same if the query runs again. */
-function withDefaults(columns: Record<string, Column>, row: object): Row {
-	const result: Row = { ...row };
-	for (const [name, column] of Object.entries(columns)) {
-		if (result[name] !== undefined) continue;
-		if (column.defaultFn) result[name] = column.defaultFn();
-		else if (column.default === undefined && column.onUpdateFn) result[name] = column.onUpdateFn();
-	}
-	return result;
-}
-
-function withUpdates(columns: Record<string, Column>, values: object): Row {
-	const result: Row = { ...values };
-	for (const [name, column] of Object.entries(columns)) {
-		if (result[name] === undefined && column.onUpdateFn) result[name] = column.onUpdateFn();
-	}
-	return result;
-}
-
-const COMPARISONS = { eq, ne, lt, lte, gt, gte };
-
-/** Never returns an empty condition, which would match every row. */
-function toSQL(columns: Record<string, Column>, condition: AdapterCondition): SQL {
-	if ("and" in condition) return defined(and(...condition.and.map((item) => toSQL(columns, item))));
-	if ("or" in condition) return defined(or(...condition.or.map((item) => toSQL(columns, item))));
-	if ("not" in condition) return not(toSQL(columns, condition.not));
-
-	const column = getColumn(columns, condition.column);
-	if (condition.operator === "in") return inArray(column, [...condition.value]);
-	if (condition.operator === "notIn") return notInArray(column, [...condition.value]);
-	if (condition.value === null) {
-		if (condition.operator === "eq") return isNull(column);
-		if (condition.operator === "ne") return isNotNull(column);
-	}
-	return COMPARISONS[condition.operator](column, condition.value);
-}
-
-function defined(condition: SQL | undefined): SQL {
-	if (!condition) throw new Error("The condition is empty");
-	return condition;
-}
-
-function pick(columns: Record<string, Column>, names: readonly string[]): Record<string, Column> {
-	return Object.fromEntries(names.map((name) => [name, getColumn(columns, name)]));
-}
-
-function getColumn(columns: Record<string, Column>, name: string): Column {
-	const column = Object.hasOwn(columns, name) ? columns[name] : undefined;
-	if (!column) throw new Error(`"${name}" is not a column`);
-	return column;
 }

@@ -262,7 +262,7 @@ await nyx.user.delete(user.id); // deletes their sessions too
 
 ### Looking up by a unique field
 
-`findUnique` autocompletes every user field, since types can't tell which columns are unique. The adapter checks that when called: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`.
+`findUnique` autocompletes every user field, since types can't tell which columns are unique. nyx-auth checks that when called: any other field throws a `NyxError` with the code `FIELD_NOT_UNIQUE`.
 
 Values are compared by your database's rules, which are case-sensitive in SQLite and PostgreSQL, but not in MySQL by default. Normalize them the same way before storing and looking them up, e.g. by lowercasing emails.
 
@@ -304,6 +304,7 @@ const { token } = await nyx.transaction(async (tx) => {
 
 - **Only use `tx` in the callback.** `nyx` isn't part of the transaction, and may have to wait for it forever if the database has a single connection.
 - **The callback can run more than once,** as it starts over if concurrent changes got in the way. Do anything that can't be repeated, such as sending an email, after the transaction.
+- **Let failed queries end it.** In PostgreSQL, a failed query undoes the whole transaction, so it throws even if the callback handles the error. Check first instead, e.g. with `tx.user.findUnique`, or handle the error outside.
 
 This works with every database. Those without transactions have weaker guarantees, see [the adapter's README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter#transactions).
 
@@ -353,17 +354,17 @@ try {
 }
 ```
 
-| Code                     | Meaning                                                                       |
-| ------------------------ | ----------------------------------------------------------------------------- |
-| `USER_ALREADY_EXISTS`    | Another user has one of the unique attributes, e.g. the email is taken        |
-| `USER_NOT_FOUND`         | The user to create a session for does not exist                               |
-| `USER_IN_USE`            | The user can't be deleted because other records still depend on it            |
-| `FIELD_NOT_UNIQUE`       | `findUnique` was called with a field that is not unique, named in the `cause` |
-| `ACCESS_TOKENS_DISABLED` | An access token method was called without the `session.accessToken` option    |
-| `JWT_ERROR`              | `new Nyx` was given an unsuitable `accessToken.key`, `cause` is a `JWTError`  |
-| `PLUGIN_ERROR`           | A plugin failed, `cause` is a `NyxPluginError` with its `plugin` and `code`   |
-| `ADAPTER_ERROR`          | The adapter failed for any other reason, e.g. the database is unreachable     |
-| `UNEXPECTED_ERROR`       | Something other than the adapter failed, e.g. a mapper threw                  |
+| Code                     | Meaning                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `USER_ALREADY_EXISTS`    | Another user has one of the unique attributes, e.g. the email is taken         |
+| `USER_NOT_FOUND`         | The user to create a session for does not exist                                |
+| `USER_IN_USE`            | The user can't be deleted because other records still depend on it             |
+| `FIELD_NOT_UNIQUE`       | A user or row was looked up by a field that isn't unique, named in the `cause` |
+| `ACCESS_TOKENS_DISABLED` | An access token method was called without the `session.accessToken` option     |
+| `JWT_ERROR`              | `new Nyx` was given an unsuitable `accessToken.key`, `cause` is a `JWTError`   |
+| `PLUGIN_ERROR`           | A plugin failed, `cause` is a `NyxPluginError` with its `plugin` and `code`    |
+| `ADAPTER_ERROR`          | The adapter failed for any other reason, e.g. the database is unreachable      |
+| `UNEXPECTED_ERROR`       | Something other than the adapter failed, e.g. a mapper threw                   |
 
 The original error is available as `error.cause`. Don't send it to clients, as it can contain database internals.
 
@@ -381,8 +382,10 @@ const nyx = new Nyx({
 | Level   | Logged when                                                                                    |
 | ------- | ---------------------------------------------------------------------------------------------- |
 | `warn`  | `validateToken` failed to refresh `lastVerifiedAt` or to delete an expired session             |
+| `warn`  | A change could not be undone after an error, with a database that has no transactions          |
 | `debug` | `validateToken` rejected a token, with the reason: malformed, not found, wrong secret, expired |
 | `debug` | `verifyAccessToken` rejected a token, with the reason                                          |
+| `debug` | The password plugin rejected a password, with the reason                                       |
 
 Tokens and secrets are never logged. Thrown errors aren't either, so your app can handle them once. A logger that throws never affects the result.
 
@@ -423,7 +426,7 @@ A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in th
 | `user.createId`                 | `() => string`           | `crypto.randomUUID()`                        |
 | `user.normalize`                | `{ [attribute]: fn }`    | (none)                                       |
 
-The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set. With `accessToken`, `expiresIn` must be at least one second and less than both timeouts, and a `secret` at least 32 bytes. Two plugins with the same id throw a `NyxError` with the code `PLUGIN_ERROR`.
+The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set. With `accessToken`, `expiresIn` must be at least one second and less than both timeouts, and a `secret` at least 32 bytes. It throws a `NyxError` with the code `PLUGIN_ERROR` if two plugins have the same id (`DUPLICATE_ID` in the `cause`), or if a plugin's table is missing from the adapter (`MISSING_TABLE`) or is `users` or `sessions` (`RESERVED_TABLE`).
 
 ### `nyx.session`
 

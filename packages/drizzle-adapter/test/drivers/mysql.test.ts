@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { SQL } from "bun";
 
 import { sql } from "drizzle-orm";
-import { blob, int, mysqlTable, primaryKey, text, timestamp, unique, varchar } from "drizzle-orm/mysql-core";
+import { drizzle as drizzleBun } from "drizzle-orm/bun-sql/mysql";
+import { blob, int, type MySqlAsyncDatabase, mysqlTable, primaryKey, text, timestamp, unique, varchar } from "drizzle-orm/mysql-core";
 import { drizzle } from "drizzle-orm/mysql2";
 import { createPool } from "mysql2";
 import { affectedRows } from "../../src/drivers/mysql";
@@ -85,14 +87,18 @@ function createSessionsSql(name: string, options: { hash?: string; foreignKey?: 
 	)`;
 }
 
-async function open(): Promise<TestDatabase> {
+interface Connection {
+	db: MySqlAsyncDatabase<any, any>;
+	close(): Promise<void>;
+}
+
+/** @param connect - Connects the driver under test to the database with that name. */
+async function open(connect: (database: string) => Connection): Promise<TestDatabase> {
 	const database = `nyx_auth_test_${crypto.randomUUID().replaceAll("-", "")}`;
 	const admin = createPool({ uri: url, connectionLimit: 1 }).promise();
 	await admin.query(`CREATE DATABASE ${database}`);
 
-	// Drizzle reads `config` from the client, which only mysql2's callback pool exposes
-	const pool = createPool({ uri: url, database });
-	const client = pool.promise();
+	const client = createPool({ uri: url, database }).promise();
 	await client.query(`CREATE TABLE users (
 		id VARCHAR(255) PRIMARY KEY,
 		email VARCHAR(255) NOT NULL UNIQUE,
@@ -124,7 +130,9 @@ async function open(): Promise<TestDatabase> {
 		FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
 	)`);
 
-	const db = drizzle({ client: pool });
+	await client.end();
+
+	const { db, close } = connect(database);
 	return {
 		adapter: mysqlAdapter({ db, tables: { sessions, users, accounts, organizations, members } }),
 		restrictAdapter: mysqlAdapter({ db, tables: { sessions: restrictSessions, users, accounts } }),
@@ -140,14 +148,28 @@ async function open(): Promise<TestDatabase> {
 				await db.delete(table);
 		},
 		async close() {
-			await client.end();
+			await close();
 			await admin.query(`DROP DATABASE ${database}`);
 			await admin.end();
 		},
 	};
 }
 
-testDriver("mysql", open, { skip: !url });
+function connectMysql2(database: string): Connection {
+	// Drizzle reads `config` from the client, which only mysql2's callback pool exposes
+	const pool = createPool({ uri: url, database });
+	return { db: drizzle({ client: pool }), close: () => pool.promise().end() };
+}
+
+function connectBun(database: string): Connection {
+	const location = new URL(url ?? "");
+	location.pathname = database;
+	const client = new SQL(location.href);
+	return { db: drizzleBun({ client }), close: () => client.close() };
+}
+
+testDriver("mysql2", () => open(connectMysql2), { skip: !url });
+testDriver("Bun MySQL", () => open(connectBun), { skip: !url });
 
 describe.skipIf(!url)("mysql generated values", () => {
 	test("insert returns the row, whatever generates its key", async () => {
@@ -184,6 +206,10 @@ describe("affectedRows", () => {
 	test("normalizes object results", () => {
 		expect(affectedRows({ affectedRows: 2 })).toBe(2);
 		expect(affectedRows({ rowsAffected: 4 })).toBe(4);
+	});
+
+	test("normalizes the arrays of Bun, which have the count as a property", () => {
+		expect(affectedRows(Object.assign([], { affectedRows: 3 }))).toBe(3);
 	});
 
 	test("returns 0 for empty results", () => {

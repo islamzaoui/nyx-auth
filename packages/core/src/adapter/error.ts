@@ -5,8 +5,8 @@ import type { Adapter } from "./adapter";
  *
  * - `UNIQUE_VIOLATION`: a unique column already holds the value.
  * - `FOREIGN_KEY_VIOLATION`: a referenced row does not exist or is still in use.
- * - `FIELD_NOT_UNIQUE`: the field of a unique lookup is not a unique column, or
- *   several rows match where only one can.
+ * - `FIELD_NOT_UNIQUE`: the columns of a unique lookup are not a unique key.
+ *   Thrown by nyx-auth itself, from what `describe` returns.
  * - `INVALID_QUERY`: nyx-auth or a plugin called a query with wrong arguments.
  * - `CONFLICT`: concurrent changes got in the way, e.g. with a deadlock, and
  *   nothing was saved. Adapters should try again before throwing it.

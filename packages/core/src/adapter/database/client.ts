@@ -91,6 +91,10 @@ interface Table extends Description {
 }
 
 class Queries {
+	private readonly tables = new Map<string, Table>();
+	private readonly projections = new Map<string, Projection>();
+	private readonly joinsByRelations = new Map<string, AdapterJoin[]>();
+
 	constructor(
 		private readonly database: Database,
 		private readonly definitions: Definitions,
@@ -154,11 +158,21 @@ class Queries {
 		const values = this.values(name, args.data);
 		this.projection(name, args);
 
-		// The update can change the columns of `where`, so the row is read back by any key that still identifies it
 		const { columns, uniqueKeys, operations } = this.table(name);
+		if (!Object.keys(Object(args.where)).some((column) => Object.hasOwn(values, column))) {
+			// Not every MySQL driver counts rows that already had the values, so the count can't tell if there is one
+			if (Object.keys(values).length > 0) await operations.update(where, values);
+			const [row] = await this.find(name, { where, limit: 1 }, args);
+			return row ?? null;
+		}
+
+		// The update changes the columns of `where`, so the row is read back by any key that still identifies it
 		const [before] = (await operations.find({ where, limit: 1, columns })) as Row[];
 		if (!before) return null;
-		if (Object.keys(values).length > 0 && (await operations.update(where, values)) === 0) return null;
+		if (Object.keys(values).length > 0 && (await operations.update(where, values)) === 0) {
+			// Some MySQL drivers don't count rows that already had the values
+			if ((await operations.count(where)) === 0) return null;
+		}
 
 		const [row] = await this.find(name, { where: identify({ ...before, ...values }, columns, uniqueKeys), limit: 1 }, args);
 		return row ?? null;
@@ -189,6 +203,15 @@ class Queries {
 	}
 
 	private table(name: string): Table {
+		let table = this.tables.get(name);
+		if (!table) {
+			table = this.findTable(name);
+			this.tables.set(name, table);
+		}
+		return table;
+	}
+
+	private findTable(name: string): Table {
 		const definition = Object.hasOwn(this.definitions, name) ? this.definitions[name] : undefined;
 		if (!definition) throw new InvalidQuery(`There is no table named "${name}"`);
 		const operations = this.database.tables[definition.name];
@@ -219,6 +242,18 @@ class Queries {
 
 	/** The included relations that can be read in the same query: those to a single row, without a condition. */
 	private joins(name: string, include: unknown): AdapterJoin[] {
+		if (include === undefined) return [];
+		const key = relationsKey(name, include);
+		if (key === undefined) return this.createJoins(name, include);
+		let joins = this.joinsByRelations.get(key);
+		if (!joins) {
+			joins = this.createJoins(name, include);
+			this.joinsByRelations.set(key, joins);
+		}
+		return joins;
+	}
+
+	private createJoins(name: string, include: unknown): AdapterJoin[] {
 		const { relations } = this.table(name);
 		return includeEntries(include).flatMap(([as, options]) => {
 			const relation = Object.hasOwn(relations, as) ? relations[as] : undefined;
@@ -234,7 +269,18 @@ class Queries {
 	}
 
 	/** The columns to return, and those to read, which also include the ones that relations refer to. */
-	private projection(name: string, { select, omit, include }: Args): { returned: string[]; needed: string[] } {
+	private projection(name: string, args: Args): Projection {
+		const key = args.select === undefined && args.omit === undefined ? relationsKey(name, args.include) : undefined;
+		if (key === undefined) return this.createProjection(name, args);
+		let projection = this.projections.get(key);
+		if (!projection) {
+			projection = this.createProjection(name, args);
+			this.projections.set(key, projection);
+		}
+		return projection;
+	}
+
+	private createProjection(name: string, { select, omit, include }: Args): Projection {
 		const { columns, relations } = this.table(name);
 		const selected = select === undefined ? columns : checkFlags("select", select, columns);
 		const omitted = omit === undefined ? [] : checkFlags("omit", omit, columns);
@@ -381,6 +427,12 @@ class Queries {
 	}
 }
 
+/** The columns to return, and those to read. */
+interface Projection {
+	returned: string[];
+	needed: string[];
+}
+
 interface NestedRows {
 	relation: DatabaseRelation;
 	rows: unknown[];
@@ -431,8 +483,20 @@ function includeEntries(include: unknown): [string, Args][] {
 	});
 }
 
+/**
+ * Identifies the relations of a query, to only plan it once, unless they have options.
+ * There are few of them, as only existing relations are kept.
+ */
+function relationsKey(name: string, include: unknown): string | undefined {
+	if (include === undefined) return name;
+	if (!isPlainObject(include) || Object.values(include).some((options) => options !== true)) return undefined;
+	return JSON.stringify([name, ...Object.keys(include)]);
+}
+
 function pick(row: Row, columns: readonly string[]): Row {
-	return Object.fromEntries(columns.map((column) => [column, row[column]]));
+	const result: Row = {};
+	for (const column of columns) result[column] = row[column];
+	return result;
 }
 
 /** Identifies a value to match rows in memory, as dates and binary values are only equal to themselves. */

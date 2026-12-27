@@ -8,9 +8,9 @@
  * Session tokens and secrets are never logged.
  */
 export interface Logger {
-	/** Called with the reason a session token was rejected. */
+	/** Called with the reason a session token, an access token or a password was rejected. */
 	debug(message: string): void;
-	/** Called with the reason a best-effort write failed. */
+	/** Called with the reason a best-effort write failed, or a change could not be undone. */
 	warn(message: string): void;
 }
 

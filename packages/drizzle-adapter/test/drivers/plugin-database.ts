@@ -338,6 +338,12 @@ export function testPluginDatabase(getDatabase: () => TestDatabase) {
 				providerAccountId: "2",
 				label: null,
 			});
+			// Some MySQL drivers don't count rows that already have the values
+			expect(await db.accounts.update({ where: { provider: "github", providerAccountId: "2" }, data: { userId: "u1" } })).toEqual({
+				...github,
+				providerAccountId: "2",
+				label: null,
+			});
 			expect(await db.accounts.update({ where: { provider: "github", providerAccountId: "9" }, data: { label: "x" } })).toBeNull();
 			// @ts-expect-error -- not a column
 			await expectError(db.accounts.update({ where: { provider: "github", providerAccountId: "2" }, data: { unknown: 1 } }), INVALID_QUERY);

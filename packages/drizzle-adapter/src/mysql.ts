@@ -19,7 +19,7 @@ import { assertDistinctTables } from "./utils/tables";
 export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
 
 /**
- * Creates an MySQL adapter.
+ * Creates a MySQL adapter.
  *
  * The session and user attribute types are inferred from your table
  * definitions, so no explicit generics are needed.
