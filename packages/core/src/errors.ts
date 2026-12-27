@@ -15,6 +15,8 @@ import { AdapterError } from "./adapter/error";
  *   configuring `session.accessToken`, which is a mistake in the code.
  * - `JWT_ERROR`: a JWT was rejected, or the key to sign and verify them is
  *   unsuitable. The `cause` is a `JWTError` with the reason.
+ * - `PLUGIN_ERROR`: a plugin failed. The `cause` is a `NyxPluginError` with the
+ *   plugin and the reason.
  * - `ADAPTER_ERROR`: the adapter failed for any other reason, e.g. the
  *   database is unreachable.
  * - `UNEXPECTED_ERROR`: something other than the adapter failed, e.g. an
@@ -27,6 +29,7 @@ export type NyxErrorCode =
 	| "FIELD_NOT_UNIQUE"
 	| "ACCESS_TOKENS_DISABLED"
 	| "JWT_ERROR"
+	| "PLUGIN_ERROR"
 	| "ADAPTER_ERROR"
 	| "UNEXPECTED_ERROR";
 
@@ -37,12 +40,13 @@ const MESSAGES: Record<NyxErrorCode, string> = {
 	FIELD_NOT_UNIQUE: "Users can only be looked up by a unique field",
 	ACCESS_TOKENS_DISABLED: "Access tokens are not configured, set the session.accessToken option",
 	JWT_ERROR: "The JWT or its key is invalid",
+	PLUGIN_ERROR: "A plugin failed to complete the operation",
 	ADAPTER_ERROR: "The adapter failed to complete the operation",
 	UNEXPECTED_ERROR: "An unexpected error occurred",
 };
 
 /**
- * Error thrown by every method of `nyx.session.*` and `nyx.user.*` on failure.
+ * Error thrown by every method of `nyx.session.*`, `nyx.user.*` and `nyx.auth.*` on failure.
  *
  * Check {@link NyxError.code} or use {@link NyxError.is} to find out what went
  * wrong, and inspect the original error via {@link Error.cause}.

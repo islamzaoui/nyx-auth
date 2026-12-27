@@ -1,12 +1,16 @@
-import type { Adapter } from "../adapter/adapter";
 import type { Attributes } from "../adapter/models";
+import type { Store } from "../adapter/store";
 import type { NyxError } from "../errors";
 import { toNyxError } from "../errors";
 import type { Nyx } from "../nyx";
 import type { MappedUserAttributes, NyxUser, UserField, UserFieldValue } from "../types";
 import { stripUserReservedAttributes } from "../utils/attributes";
+import type { UserNormalizer } from "./normalize";
 import { RawUserAPI } from "./raw-user-api";
 import { toNyxUser } from "./to-nyx-user";
+
+/** Runs the callback with queries that are saved or undone together. */
+export type StoreTransaction = (run: (store: Store) => Promise<void>) => Promise<void>;
 
 /**
  * The user API, accessed through `nyx.user.*` on a {@link Nyx} instance.
@@ -24,15 +28,25 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 */
 	readonly raw: RawUserAPI<UA>;
 
-	private readonly adapter: Adapter<Attributes, UA>;
+	private readonly store: Store;
+	private readonly transaction: StoreTransaction;
 	private readonly createId: () => string;
 	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
+	private readonly normalizer: UserNormalizer;
 
-	constructor(adapter: Adapter<Attributes, UA>, createId: () => string, mapUserAttributes: (attributes: UA["select"]) => UserAttrs) {
-		this.raw = new RawUserAPI(adapter);
-		this.adapter = adapter;
+	constructor(
+		store: Store,
+		transaction: StoreTransaction,
+		createId: () => string,
+		mapUserAttributes: (attributes: UA["select"]) => UserAttrs,
+		normalizer: UserNormalizer
+	) {
+		this.raw = new RawUserAPI(store, normalizer);
+		this.store = store;
+		this.transaction = transaction;
 		this.createId = createId;
 		this.mapUserAttributes = mapUserAttributes;
+		this.normalizer = normalizer;
 	}
 
 	/**
@@ -57,9 +71,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 		try {
 			const id = this.createId();
 
-			const insertResult = await this.adapter.insertUser({
-				id,
-				attributes: stripUserReservedAttributes(attributes),
+			const insertResult = await this.store.users.create({
+				data: { ...this.normalizer.attributes(stripUserReservedAttributes(attributes)), id },
 			});
 
 			return toNyxUser(insertResult, this.mapUserAttributes);
@@ -87,7 +100,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 */
 	async get(id: string): Promise<NyxUser<UserAttrs> | null> {
 		try {
-			const user = await this.adapter.findUserById(id);
+			const user = await this.store.users.findUnique({ where: { id } });
 			if (!user) return null;
 
 			return toNyxUser(user, this.mapUserAttributes);
@@ -109,7 +122,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 * ```
 	 *
 	 * @param field - The name of a unique field.
-	 * @param value - The value to look for, compared as is.
+	 * @param value - The value to look for, compared as is after applying
+	 * `user.normalize`.
 	 * @returns The user (with `mapUserAttributes` applied), or `null` if no user
 	 * has that value.
 	 * @throws {NyxError} If the operation fails, with the code
@@ -120,7 +134,7 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 		value: UserFieldValue<UA["select"], Field>
 	): Promise<NyxUser<UserAttrs> | null> {
 		try {
-			const user = await this.adapter.findUserByUnique(field, value);
+			const user = await this.store.users.findUnique({ where: { [field]: this.normalizer.value(field, value) } });
 			if (!user) return null;
 
 			return toNyxUser(user, this.mapUserAttributes);
@@ -140,9 +154,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 */
 	async updateAttributes(id: string, attributes: Partial<UA["insert"]>): Promise<void> {
 		try {
-			await this.adapter.updateUserbyId(id, {
-				attributes: stripUserReservedAttributes(attributes),
-			});
+			const data = this.normalizer.attributes(stripUserReservedAttributes(attributes));
+			if (Object.keys(data).length > 0) await this.store.users.updateMany({ where: { id }, data });
 		} catch (cause) {
 			throw toNyxError(cause, { UNIQUE_VIOLATION: "USER_ALREADY_EXISTS" });
 		}
@@ -151,9 +164,8 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	/**
 	 * Deletes a user by its id and invalidates all of their sessions.
 	 *
-	 * Sessions are deleted first; if that fails, the user is left untouched
-	 * so the operation can be retried. If it succeeds but deleting the user
-	 * fails, the user remains with no active sessions.
+	 * Both are done in a transaction: if it fails, the user and their sessions
+	 * are left untouched.
 	 *
 	 * @param id - The id of the user to delete.
 	 * @throws {NyxError} If the operation fails, with the code
@@ -161,9 +173,10 @@ export class UserAPI<UA extends Attributes, UserAttrs extends MappedUserAttribut
 	 */
 	async delete(id: string): Promise<void> {
 		try {
-			await this.adapter.deleteSessionsByUserId(id);
-
-			await this.adapter.deleteUserById(id);
+			await this.transaction(async (tx) => {
+				await tx.sessions.deleteMany({ where: { userId: id } });
+				await tx.users.deleteMany({ where: { id } });
+			});
 		} catch (cause) {
 			throw toNyxError(cause, { FOREIGN_KEY_VIOLATION: "USER_IN_USE" });
 		}

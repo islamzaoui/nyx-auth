@@ -1,9 +1,15 @@
-import type { Adapter } from "./adapter/adapter";
+import type { Adapter, AdapterSessionAttributes, AdapterTablesAttributes, AdapterUserAttributes } from "./adapter/adapter";
+import { Database } from "./adapter/database/client";
+import { AdapterError } from "./adapter/error";
+import { createStore } from "./adapter/store";
+import { toNyxError } from "./errors";
 import { createSafeLogger, type Logger } from "./logger";
+import { type CheckPlugins, createPluginAPIs, type NyxPlugin, type PluginAPIs, type PluginHost } from "./plugin";
 import { type AccessTokenOptions, AccessTokens } from "./session/access-token";
 import { SessionAPI } from "./session/session-api";
 import { TimeSpan } from "./time-span";
-import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttributes, MappedUserAttributes } from "./types";
+import type { MappedSessionAttributes, MappedUserAttributes } from "./types";
+import { type NormalizeUserAttributes, UserNormalizer } from "./user/normalize";
 import { UserAPI } from "./user/user-api";
 
 /**
@@ -14,10 +20,16 @@ import { UserAPI } from "./user/user-api";
  * @typeParam A - The adapter, which determines the attributes stored on sessions and users.
  * @typeParam SessionAttrs - Session attributes exposed to the application, returned by `mapSessionAttributes`.
  * @typeParam UserAttrs - User attributes exposed to the application, returned by `mapUserAttributes`.
+ * @typeParam Plugins - The plugins, whose APIs are available in `nyx.auth`.
  */
-export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> {
+export interface NyxOptions<
+	A extends Adapter,
+	SessionAttrs extends MappedSessionAttributes,
+	UserAttrs extends MappedUserAttributes,
+	Plugins extends readonly NyxPlugin[] = [],
+> {
 	/** The database adapter used to persist sessions and users. */
-	adapter: A & Adapter<AdapterSessionAttributes<A>, AdapterUserAttributes<A>>;
+	adapter: A;
 	/**
 	 * Receives the failures of best-effort writes and the reasons session
 	 * tokens are rejected, e.g. `console`. Errors thrown to the application
@@ -26,6 +38,14 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
 	 * @defaultValue `undefined`, nothing is logged
 	 */
 	logger?: Logger;
+	/**
+	 * Plugins, such as ways to sign in. The API of each is available as
+	 * `nyx.auth.<plugin id>`. The adapter must have the tables and
+	 * columns they require, which is checked by the types.
+	 *
+	 * @defaultValue `[]`
+	 */
+	plugins?: Plugins & CheckPlugins<Plugins, AdapterUserAttributes<A>["select"], AdapterSessionAttributes<A>["select"], AdapterTablesAttributes<A>>;
 	session: {
 		/**
 		 * How long a session stays valid after its last verified activity.
@@ -75,6 +95,17 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
 		 */
 		createId?: () => string;
 		/**
+		 * Normalizes attributes before they are stored or looked up, by name, e.g.
+		 * `{ email: (email) => email.toLowerCase() }`. Not needed if the
+		 * application already normalizes its input.
+		 *
+		 * Users stored before setting this must be updated to match, or lookups
+		 * won't find them.
+		 *
+		 * @defaultValue `undefined`, values are used as given
+		 */
+		normalize?: NormalizeUserAttributes<AdapterUserAttributes<A>["select"]>;
+		/**
 		 * Maps the user attributes stored in the database to the attributes
 		 * exposed to the application.
 		 *
@@ -111,7 +142,12 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
  * });
  * ```
  */
-export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> {
+export class Nyx<
+	A extends Adapter,
+	SessionAttrs extends MappedSessionAttributes,
+	UserAttrs extends MappedUserAttributes,
+	const Plugins extends readonly NyxPlugin[] = [],
+> {
 	/**
 	 * The session API. Create, validate, invalidate and update sessions.
 	 */
@@ -123,13 +159,20 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 	readonly user: UserAPI<AdapterUserAttributes<A>, UserAttrs>;
 
 	/**
+	 * The APIs of the `plugins`, by plugin id.
+	 */
+	readonly auth: PluginAPIs<Plugins>;
+
+	private readonly runTransaction: NyxTransaction<A, SessionAttrs, UserAttrs, Plugins>["transaction"];
+
+	/**
 	 * Creates a new nyx-auth instance.
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
 	 * @throws {Error} If a `session` time span is less than or equal to zero, if `activityCheckInterval` is greater than or equal to `inactivityTimeout`, if `inactivityTimeout` is greater than or equal to `absoluteTimeout`, or if `accessToken.expiresIn` is under a second or not less than both timeouts.
-	 * @throws {NyxError} With the code `JWT_ERROR` if `accessToken.key` is unsuitable, with a `JWTError` as the `cause`.
+	 * @throws {NyxError} With the code `JWT_ERROR` if `accessToken.key` is unsuitable, with a `JWTError` as the `cause`, or `PLUGIN_ERROR` if two plugins have the same id, with a `NyxPluginError` as the `cause`.
 	 */
-	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs>) {
+	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs, Plugins>) {
 		const { absoluteTimeout } = options.session;
 		const inactivityTimeout = options.session.inactivityTimeout ?? (absoluteTimeout ? undefined : new TimeSpan(10, "d"));
 		const activityCheckInterval = options.session.activityCheckInterval ?? new TimeSpan(1, "h");
@@ -166,15 +209,111 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 
 		const createId = options.user.createId ?? (() => crypto.randomUUID());
 
-		this.session = new SessionAPI(
-			options.adapter,
-			{ inactivity: inactivityTimeout, absolute: absoluteTimeout },
-			activityCheckInterval,
-			options.session.mapSessionAttributes,
-			options.user.mapUserAttributes,
-			createSafeLogger(options.logger),
-			accessToken && new AccessTokens({ ...accessToken, expiresIn: accessTokenExpiresIn })
-		);
-		this.user = new UserAPI(options.adapter, createId, options.user.mapUserAttributes);
+		const logger = createSafeLogger(options.logger);
+
+		const plugins = options.plugins ?? [];
+		const normalizer = new UserNormalizer(options.user.normalize);
+		const accessTokens = accessToken && new AccessTokens({ ...accessToken, expiresIn: accessTokenExpiresIn });
+
+		/** Creates the APIs on a database, which is the adapter's or a transaction of it. */
+		const connect = (database: Database): Connection<SessionAPIOf<A, SessionAttrs, UserAttrs>, UserAPIOf<A, UserAttrs>> => {
+			const store = createStore(database);
+			return {
+				session: new SessionAPI(
+					store,
+					{ inactivity: inactivityTimeout, absolute: absoluteTimeout },
+					activityCheckInterval,
+					options.session.mapSessionAttributes,
+					options.user.mapUserAttributes,
+					logger,
+					accessTokens
+				),
+				user: new UserAPI(store, (run) => database.transaction((tx) => run(createStore(tx))), createId, options.user.mapUserAttributes, normalizer),
+				database,
+				transaction: (run) => database.transaction((tx) => run(connect(tx))),
+			};
+		};
+		// `createPluginAPIs` returns the API of each plugin under its id, which its types can't express
+		const createAuth = (host: PluginHost) => createPluginAPIs(plugins, host, logger) as PluginAPIs<Plugins>;
+
+		const connection = connect(new Database(options.adapter, logger));
+		this.session = connection.session;
+		this.user = connection.user;
+		this.auth = createAuth(connection);
+
+		const toTransaction = (tx: typeof connection): NyxTransaction<A, SessionAttrs, UserAttrs, Plugins> => {
+			let auth: PluginAPIs<Plugins> | undefined;
+			return {
+				session: tx.session,
+				user: tx.user,
+				get auth() {
+					auth ??= createAuth(tx);
+					return auth;
+				},
+				transaction: (run) => run(toTransaction(tx)),
+			};
+		};
+		this.runTransaction = (run) => connection.transaction((tx) => run(toTransaction(tx)));
 	}
+
+	/**
+	 * Saves the changes made with `tx` if the callback resolves, or undoes them
+	 * all if it rejects, and throws its error. `tx` has the same APIs as the
+	 * instance: `session`, `user` and `auth`.
+	 *
+	 * Use `tx` for everything in the callback, and don't do anything else in it
+	 * that can't be done twice, such as sending an email: it runs again if
+	 * concurrent changes got in the way.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const { token } = await nyx.transaction(async (tx) => {
+	 * 	const user = await tx.user.create({ email });
+	 * 	return tx.session.create(user.id, {});
+	 * });
+	 * ```
+	 *
+	 * @param run - Receives the APIs, and returns the result.
+	 * @returns What `run` returns.
+	 * @throws {NyxError} If the changes can't be saved, or whatever `run` throws.
+	 */
+	async transaction<Result>(run: (tx: NyxTransaction<A, SessionAttrs, UserAttrs, Plugins>) => Promise<Result>): Promise<Result> {
+		try {
+			return await this.runTransaction(run);
+		} catch (cause) {
+			// Anything else was thrown by the callback
+			throw cause instanceof AdapterError ? toNyxError(cause) : cause;
+		}
+	}
+}
+
+type SessionAPIOf<A, SessionAttrs extends MappedSessionAttributes, UserAttrs extends MappedUserAttributes> = SessionAPI<
+	AdapterSessionAttributes<A>,
+	AdapterUserAttributes<A>,
+	SessionAttrs,
+	UserAttrs
+>;
+type UserAPIOf<A, UserAttrs extends MappedUserAttributes> = UserAPI<AdapterUserAttributes<A>, UserAttrs>;
+
+/** The APIs on a database, or on a transaction of it. */
+interface Connection<Session, User> {
+	session: Session;
+	user: User;
+	database: Database;
+	transaction<Result>(run: (tx: Connection<Session, User>) => Promise<Result>): Promise<Result>;
+}
+
+/** The APIs of a {@link Nyx} instance whose changes are saved or undone together, see {@link Nyx.transaction}. */
+export interface NyxTransaction<
+	A extends Adapter,
+	SessionAttrs extends MappedSessionAttributes,
+	UserAttrs extends MappedUserAttributes,
+	Plugins extends readonly NyxPlugin[] = [],
+> {
+	readonly session: SessionAPIOf<A, SessionAttrs, UserAttrs>;
+	readonly user: UserAPIOf<A, UserAttrs>;
+	readonly auth: PluginAPIs<Plugins>;
+	/** Runs the callback in the same transaction, so that code can take either `nyx` or `tx`. */
+	transaction<Result>(run: (tx: NyxTransaction<A, SessionAttrs, UserAttrs, Plugins>) => Promise<Result>): Promise<Result>;
 }

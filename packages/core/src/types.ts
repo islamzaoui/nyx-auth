@@ -1,5 +1,3 @@
-import type { Attributes } from "./adapter/models";
-
 /** The session fields managed by nyx-auth. */
 interface BaseSession {
 	/** The session id. Not a secret, but never a credential either. */
@@ -133,17 +131,3 @@ export type UserField<Select extends object> = Extract<keyof NyxUser<Select>, st
 
 /** The value to look a user up by. Never `null`, which any number of users can have in a unique column. */
 export type UserFieldValue<Select extends object, Field extends UserField<Select>> = NonNullable<NyxUser<Select>[Field]>;
-
-/** The session {@link Attributes} of an adapter, read from the method that takes and returns them. */
-export type AdapterSessionAttributes<A> = A extends {
-	insertSession(session: { attributes: infer Insert extends object }): Promise<{ attributes: infer Select extends object }>;
-}
-	? Attributes<Select, Insert>
-	: never;
-
-/** The user {@link Attributes} of an adapter, read from the method that takes and returns them. */
-export type AdapterUserAttributes<A> = A extends {
-	insertUser(user: { attributes: infer Insert extends object }): Promise<{ attributes: infer Select extends object }>;
-}
-	? Attributes<Select, Insert>
-	: never;

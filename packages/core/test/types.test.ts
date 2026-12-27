@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
-import type { Adapter, Attributes, InferAccessTokenSession, InferRawUser, InferSession, InferUser } from "../src";
+import type { Adapter, Attributes, InferAccessTokenSession, InferRawUser, InferSession, InferUser, SessionColumns, UserColumns } from "../src";
 import { Nyx } from "../src";
 import type { Jsonify } from "../src/types";
 import { MockAdapter } from "./utils/mock-adapter";
@@ -12,21 +12,14 @@ type SessionInput = { ipAddress: string; userAgent?: string | null };
 type UserRow = { email: string; passwordHash: string; phone: string | null };
 type UserInput = { email: string; passwordHash: string; phone?: string | null };
 
-type TestAdapter = Adapter<Attributes<SessionRow, SessionInput>, Attributes<UserRow, UserInput>>;
+type TestAdapter = Adapter<{
+	sessions: Attributes<SessionColumns & SessionRow, SessionColumns & SessionInput>;
+	users: Attributes<UserColumns & UserRow, UserColumns & UserInput>;
+}>;
 
 /** A class adapter, whose attributes can only be inferred structurally. */
 declare class ClassAdapter implements TestAdapter {
-	insertSession: TestAdapter["insertSession"];
-	updateSessionbyId: TestAdapter["updateSessionbyId"];
-	deleteSessionById: TestAdapter["deleteSessionById"];
-	deleteSessionsByUserId: TestAdapter["deleteSessionsByUserId"];
-	deleteExpiredSessions: TestAdapter["deleteExpiredSessions"];
-	insertUser: TestAdapter["insertUser"];
-	findUserById: TestAdapter["findUserById"];
-	findUserByUnique: TestAdapter["findUserByUnique"];
-	updateUserbyId: TestAdapter["updateUserbyId"];
-	deleteUserById: TestAdapter["deleteUserById"];
-	findSessionWithUserById: TestAdapter["findSessionWithUserById"];
+	tables: TestAdapter["tables"];
 }
 
 function createNyx(adapter: TestAdapter) {

@@ -1,21 +1,14 @@
 import { expect } from "bun:test";
-import type {
-	Adapter,
-	Attributes,
-	DatabaseSession,
-	DatabaseSessionUpdate,
-	DatabaseSessionWithUser,
-	DatabaseUser,
-	DatabaseUserUpdate,
-	Nyx,
-	SessionExpiryCutoffs,
-} from "../../src";
-import { AdapterError } from "../../src";
+import type { Adapter, AdapterTable, Attributes, Nyx, SessionColumns, UserColumns } from "../../src";
+import { MemoryTables } from "./memory-tables";
 
 export type Attrs = Record<string, unknown>;
 export type SessionAttrs = { ipAddress: unknown };
 export type UserAttrs = { email: unknown };
 export type TestNyx = Nyx<MockAdapter, SessionAttrs, UserAttrs>;
+
+type SessionRow = SessionColumns & { attributes: Attrs };
+type UserRow = UserColumns & { attributes: Attrs };
 
 /**
  * Asserts that a nyx-auth result is not null, and narrows its type.
@@ -25,141 +18,58 @@ export function expectResult<T>(result: T): NonNullable<T> {
 	return result as NonNullable<T>;
 }
 
-type AdapterOperation =
-	| "insertSession"
-	| "updateSessionbyId"
-	| "deleteSessionById"
-	| "deleteSessionsByUserId"
-	| "deleteExpiredSessions"
-	| "insertUser"
-	| "findUserById"
-	| "findUserByUnique"
-	| "updateUserbyId"
-	| "deleteUserById"
-	| "findSessionWithUserById";
+/** Stores sessions and users in memory. Attributes that are not columns here are ignored. */
+export class MockAdapter extends MemoryTables<"sessions" | "users"> implements Adapter {
+	declare readonly tables: {
+		sessions: AdapterTable<Attributes<SessionColumns & Attrs>>;
+		users: AdapterTable<Attributes<UserColumns & Attrs>>;
+	};
 
-export class MockAdapter implements Adapter<Attributes<Attrs>, Attributes<Attrs>> {
-	sessions = new Map<string, DatabaseSession<Attrs>>();
-	users = new Map<string, DatabaseUser<Attrs>>();
-	calls: AdapterOperation[] = [];
-	private failures = new Set<AdapterOperation>();
-
-	constructor(options?: { sessions?: DatabaseSession<Attrs>[]; users?: DatabaseUser<Attrs>[] }) {
-		for (const session of options?.sessions ?? []) this.sessions.set(session.id, session);
-		for (const user of options?.users ?? []) this.users.set(user.id, user);
+	constructor(options?: { sessions?: SessionRow[]; users?: UserRow[] }) {
+		const base = { id: undefined, userId: undefined, secretHash: undefined, createdAt: undefined, lastVerifiedAt: undefined };
+		super({
+			sessions: {
+				defaults: { ...base, ipAddress: undefined, deviceName: undefined, organizationId: undefined, role: undefined },
+				uniqueKeys: [["id"]],
+			},
+			users: {
+				defaults: { id: undefined, email: undefined, passwordHash: undefined, name: undefined, emailVerified: undefined, role: undefined },
+				uniqueKeys: [["id"], ["email"]],
+			},
+		});
+		for (const { attributes, ...columns } of options?.sessions ?? []) this.rows.sessions.push({ ...attributes, ...columns });
+		for (const { attributes, ...columns } of options?.users ?? []) this.rows.users.push({ ...attributes, ...columns });
 	}
 
-	fail(operation: AdapterOperation) {
-		this.failures.add(operation);
+	/** The stored sessions by id, with their attributes apart. */
+	get sessions(): Map<string, SessionRow> {
+		return new Map(
+			this.rows.sessions.map((row) => {
+				const { id, userId, secretHash, createdAt, lastVerifiedAt, ...attributes } = row as unknown as SessionColumns & Attrs;
+				return [id, { id, userId, secretHash, createdAt, lastVerifiedAt, attributes: withoutUndefined(attributes) }];
+			})
+		);
 	}
 
-	clearFailures() {
-		this.failures.clear();
+	/** The stored users by id, with their attributes apart. */
+	get users(): Map<string, UserRow> {
+		return new Map(
+			this.rows.users.map((row) => {
+				const { id, ...attributes } = row as unknown as UserColumns & Attrs;
+				return [id, { id, attributes: withoutUndefined(attributes) }];
+			})
+		);
 	}
 
-	private guard(operation: AdapterOperation): Promise<void> {
-		this.calls.push(operation);
-		if (this.failures.has(operation)) {
-			return Promise.reject(new AdapterError({ operation, cause: new Error(`mock failure for ${operation}`) }));
-		}
-		return Promise.resolve();
+	async insertSession({ attributes, ...columns }: SessionRow): Promise<void> {
+		await this.tables.sessions.insert({ ...attributes, ...columns });
 	}
 
-	async insertSession(session: DatabaseSession<Attrs>): Promise<DatabaseSession<Attrs>> {
-		await this.guard("insertSession");
-		this.sessions.set(session.id, { ...session, attributes: { ...session.attributes } });
-		return session;
+	async insertUser({ attributes, ...columns }: UserRow): Promise<void> {
+		await this.tables.users.insert({ ...attributes, ...columns });
 	}
+}
 
-	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<Attrs>): Promise<void> {
-		await this.guard("updateSessionbyId");
-		const existing = this.sessions.get(sessionId);
-		if (existing) {
-			const { attributes: patchAttributes, ...patchBase } = session;
-			this.sessions.set(sessionId, {
-				...existing,
-				...patchBase,
-				attributes: { ...existing.attributes, ...patchAttributes },
-			});
-		}
-	}
-
-	async deleteSessionById(sessionId: string): Promise<boolean> {
-		await this.guard("deleteSessionById");
-		return this.sessions.delete(sessionId);
-	}
-
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
-		await this.guard("deleteSessionsByUserId");
-		let deleted = false;
-		for (const [id, session] of this.sessions) {
-			if (session.userId === userId) {
-				this.sessions.delete(id);
-				deleted = true;
-			}
-		}
-		return deleted;
-	}
-
-	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
-		await this.guard("deleteExpiredSessions");
-		let count = 0;
-		for (const [id, session] of this.sessions) {
-			const { lastVerifiedAt, createdAt } = cutoffs;
-			if ((lastVerifiedAt && session.lastVerifiedAt <= lastVerifiedAt) || (createdAt && session.createdAt <= createdAt)) {
-				this.sessions.delete(id);
-				count++;
-			}
-		}
-		return count;
-	}
-
-	async insertUser(user: DatabaseUser<Attrs>): Promise<DatabaseUser<Attrs>> {
-		await this.guard("insertUser");
-		this.users.set(user.id, { ...user, attributes: { ...user.attributes } });
-		return user;
-	}
-
-	async findUserById(userId: string): Promise<DatabaseUser<Attrs> | null> {
-		await this.guard("findUserById");
-		return this.users.get(userId) ?? null;
-	}
-
-	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<Attrs> | null> {
-		await this.guard("findUserByUnique");
-		if (field !== "id" && field !== "email") {
-			throw new AdapterError({ operation: "findUserByUnique", code: "FIELD_NOT_UNIQUE", cause: new Error(`${field} is not unique`) });
-		}
-		for (const user of this.users.values()) {
-			if ((field === "id" ? user.id : user.attributes.email) === value) return user;
-		}
-		return null;
-	}
-
-	async updateUserbyId(userId: string, user: DatabaseUserUpdate<Attrs>): Promise<void> {
-		await this.guard("updateUserbyId");
-		const existing = this.users.get(userId);
-		if (existing) {
-			const { attributes: patchAttributes, ...patchBase } = user;
-			this.users.set(userId, {
-				...existing,
-				...patchBase,
-				attributes: { ...existing.attributes, ...patchAttributes },
-			});
-		}
-	}
-
-	async deleteUserById(userId: string): Promise<void> {
-		await this.guard("deleteUserById");
-		this.users.delete(userId);
-	}
-
-	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<Attrs, Attrs> | null> {
-		await this.guard("findSessionWithUserById");
-		const session = this.sessions.get(sessionId);
-		if (!session) return null;
-		const user = this.users.get(session.userId);
-		if (!user) return null;
-		return { session, user };
-	}
+function withoutUndefined(row: Attrs): Attrs {
+	return Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined));
 }
