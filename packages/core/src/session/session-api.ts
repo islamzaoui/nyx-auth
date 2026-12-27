@@ -4,10 +4,11 @@ import { NyxError, toNyxError } from "../errors";
 import { describeError, type Logger } from "../logger";
 import type { Nyx, NyxOptions } from "../nyx";
 import type { TimeSpan } from "../time-span";
-import type { MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
+import type { AccessTokenSession, MappedSessionAttributes, MappedUserAttributes, NyxSession } from "../types";
 import { toNyxUser } from "../user/to-nyx-user";
 import type { UserAPI } from "../user/user-api";
 import { stripSessionReservedAttributes } from "../utils/attributes";
+import type { AccessTokens } from "./access-token";
 import { constantTimeEqual, generateSessionId, generateSessionSecret, hashSecret } from "./crypto";
 
 // Looser than the tokens created now, so those from versions with other lengths stay valid.
@@ -51,6 +52,7 @@ export class SessionAPI<
 	private readonly mapSessionAttributes: (attributes: A["select"]) => SessionAttrs;
 	private readonly mapUserAttributes: (attributes: UA["select"]) => UserAttrs;
 	private readonly logger: Logger;
+	private readonly accessTokens: AccessTokens | undefined;
 
 	constructor(
 		adapter: Adapter<A, UA>,
@@ -58,7 +60,8 @@ export class SessionAPI<
 		activityCheckInterval: TimeSpan,
 		mapSessionAttributes: (attributes: A["select"]) => SessionAttrs,
 		mapUserAttributes: (attributes: UA["select"]) => UserAttrs,
-		logger: Logger
+		logger: Logger,
+		accessTokens: AccessTokens | undefined
 	) {
 		this.adapter = adapter;
 		this.timeouts = timeouts;
@@ -66,6 +69,7 @@ export class SessionAPI<
 		this.mapSessionAttributes = mapSessionAttributes;
 		this.mapUserAttributes = mapUserAttributes;
 		this.logger = logger;
+		this.accessTokens = accessTokens;
 	}
 
 	/**
@@ -226,6 +230,106 @@ export class SessionAPI<
 	}
 
 	/**
+	 * Creates an access token for a session: a short-lived JWT holding the
+	 * session, to verify with {@link SessionAPI#verifyAccessToken}.
+	 *
+	 * Call it after {@link SessionAPI#create}. Later on, use
+	 * {@link SessionAPI#refresh}, which checks that the session still exists.
+	 * Never pass a session read from an access token, as that would extend the
+	 * access of a revoked session.
+	 *
+	 * The token is signed but not encrypted: its holder can read every mapped
+	 * attribute.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const { token: refreshToken, value } = await nyx.session.create(userId, {});
+	 * const accessToken = await nyx.session.createAccessToken(value);
+	 * ```
+	 *
+	 * @param session - The session returned by `create` or `validateToken`.
+	 * @returns The access token. It never outlives the session.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `ACCESS_TOKENS_DISABLED` if `session.accessToken` is not configured.
+	 */
+	async createAccessToken(session: NyxSession<SessionAttrs, UserAttrs>): Promise<string> {
+		try {
+			return await this.requireAccessTokens().create(session, this.sessionExpiresAt(session));
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
+	}
+
+	/**
+	 * Verifies an access token and returns the session in it, without using the
+	 * database.
+	 *
+	 * The session is as it was when the token was created: invalidating it, or
+	 * updating its attributes or user, has no effect until the token expires.
+	 * Use {@link SessionAPI#validateToken} where that matters.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const session = await nyx.session.verifyAccessToken(accessToken);
+	 * if (!session) {
+	 * 	// refresh, or not authenticated
+	 * }
+	 * ```
+	 *
+	 * @param accessToken - The access token.
+	 * @returns The session, or `null` if the token is invalid or expired.
+	 * Attributes went through JSON, so mapped dates are strings.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `ACCESS_TOKENS_DISABLED` if `session.accessToken` is not configured.
+	 */
+	async verifyAccessToken(accessToken: string): Promise<AccessTokenSession<SessionAttrs, UserAttrs> | null> {
+		try {
+			return await this.requireAccessTokens().verify<SessionAttrs, UserAttrs>(accessToken);
+		} catch (cause) {
+			if (NyxError.is("JWT_ERROR", cause)) {
+				this.logger.debug(`Nyx: access token rejected: ${describeError(cause.cause)}`);
+				return null;
+			}
+			throw toNyxError(cause);
+		}
+	}
+
+	/**
+	 * Validates a session token, used as the refresh token, and creates a new
+	 * access token with the current session and user.
+	 *
+	 * The session token itself stays the same, so concurrent refreshes are safe.
+	 *
+	 * ### Example
+	 *
+	 * ```ts
+	 * const refreshed = await nyx.session.refresh(refreshToken);
+	 * if (!refreshed) {
+	 * 	// not authenticated
+	 * }
+	 * ```
+	 *
+	 * @param token - The session token returned by {@link SessionAPI#create}.
+	 * @returns The access token and session, or `null` if the session token is
+	 * invalid, see {@link SessionAPI#validateToken}.
+	 * @throws {NyxError} If the operation fails, with the code
+	 * `ACCESS_TOKENS_DISABLED` if `session.accessToken` is not configured.
+	 */
+	async refresh(token: string): Promise<{ accessToken: string; session: NyxSession<SessionAttrs, UserAttrs> } | null> {
+		try {
+			const accessTokens = this.requireAccessTokens();
+			const session = await this.validateTokenInternal(token);
+			if (!session) return null;
+
+			return { accessToken: await accessTokens.create(session, this.sessionExpiresAt(session)), session };
+		} catch (cause) {
+			throw toNyxError(cause);
+		}
+	}
+
+	/**
 	 * Deletes a session by its id.
 	 *
 	 * ### Example
@@ -312,6 +416,20 @@ export class SessionAPI<
 		} catch (cause) {
 			throw toNyxError(cause);
 		}
+	}
+
+	private requireAccessTokens(): AccessTokens {
+		if (!this.accessTokens) throw new NyxError({ code: "ACCESS_TOKENS_DISABLED" });
+		return this.accessTokens;
+	}
+
+	/** When the session expires if it isn't used again, in milliseconds. */
+	private sessionExpiresAt(session: Pick<NyxSession, "createdAt" | "lastVerifiedAt">): number {
+		const { inactivity, absolute } = this.timeouts;
+		return Math.min(
+			inactivity ? session.lastVerifiedAt.getTime() + inactivity.milliseconds() : Number.POSITIVE_INFINITY,
+			absolute ? session.createdAt.getTime() + absolute.milliseconds() : Number.POSITIVE_INFINITY
+		);
 	}
 
 	private async checkSessionExpiry(session: DatabaseSession<A["select"]>, now: Date): Promise<DatabaseSession<A["select"]> | null> {

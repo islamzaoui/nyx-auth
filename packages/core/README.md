@@ -20,6 +20,7 @@ Type-safe session and user management for TypeScript, on top of your own databas
 - [Quick start](#quick-start)
 - [Attributes and types](#attributes-and-types)
 - [Sessions](#sessions)
+- [Access and refresh tokens](#access-and-refresh-tokens)
 - [Users](#users)
 - [Error handling](#error-handling)
 - [Logging](#logging)
@@ -183,6 +184,68 @@ await nyx.session.updateAttributes(sessionId, { ipAddress });
 
 Fields set to `undefined` are ignored. Pass `null` to clear a column. The same applies to users.
 
+## Access and refresh tokens
+
+By default, every request validates the session token against the database. If your database is far away or under load, or if other services need to authenticate your users, enable access tokens:
+
+| Token         | What it is                   | Lifetime                                 | Verified with                                 |
+| ------------- | ---------------------------- | ---------------------------------------- | --------------------------------------------- |
+| Refresh token | The session token, unchanged | Long: the [session's](#expiration)       | `refresh` or `validateToken`, in the database |
+| Access token  | A JWT holding the session    | Short: `expiresIn`, 5 minutes by default | `verifyAccessToken`, without the database     |
+
+```ts
+const nyx = new Nyx({
+	session: {
+		accessToken: {
+			key: { secret: process.env.ACCESS_TOKEN_SECRET }, // openssl rand -base64 32
+			expiresIn: new TimeSpan(5, "m"),
+		},
+		// ...
+	},
+	// ...
+});
+```
+
+```ts
+// Sign in
+const { token: refreshToken, value } = await nyx.session.create(userId, { ipAddress, userAgent });
+const accessToken = await nyx.session.createAccessToken(value);
+
+// Authenticate a request
+const session = await nyx.session.verifyAccessToken(accessToken);
+
+// Once that returns `null`, get a new access token
+const refreshed = await nyx.session.refresh(refreshToken);
+if (!refreshed) {
+	return; // not signed in
+}
+refreshed.accessToken;
+refreshed.session;
+```
+
+This needs no changes to your tables or adapter. Before enabling it, know that:
+
+- **They aren't always faster.** Verifying a JWT takes around 0.1 ms, which is more than validating a session token against a local database such as SQLite. They save time once the database is across a network.
+- **Access tokens can't be revoked.** Signing out, deleting a user or changing a role only takes effect once the token expires. Use `validateToken` for sensitive actions.
+- **Access tokens are readable.** They are signed, not encrypted, so their holder sees everything your mappers return.
+- **Mapped attributes go through JSON.** A mapped `Date` comes back as a `string`, which the types reflect. `createdAt` and `lastVerifiedAt` stay dates.
+- **Cookies are limited to about 4 KB.** Keep the mapped attributes small.
+- **The refresh token isn't rotated.** It stays the same until the session ends, so store it as carefully as any session token.
+
+### Verifying in other services
+
+With a `secret`, anyone able to verify tokens can also create them. Use a key pair to give other services the public key only, along with an `issuer` and `audience` for them to check:
+
+```ts
+accessToken: {
+	key: { algorithm: "ES256", privateKey, publicKey }, // or "EdDSA", as Web Crypto keys
+	issuer: "https://auth.example.com",
+	audience: "https://api.example.com",
+}
+```
+
+Any JWT library can verify the result. The user id is in the `sub` claim, the session id in `sid`, and the session itself in `session`.
+
 ## Users
 
 ```ts
@@ -228,14 +291,16 @@ try {
 }
 ```
 
-| Code                  | Meaning                                                                       |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `USER_ALREADY_EXISTS` | Another user has one of the unique attributes, e.g. the email is taken        |
-| `USER_NOT_FOUND`      | The user to create a session for does not exist                               |
-| `USER_IN_USE`         | The user can't be deleted because other records still depend on it            |
-| `FIELD_NOT_UNIQUE`    | `findUnique` was called with a field that is not unique, named in the `cause` |
-| `ADAPTER_ERROR`       | The adapter failed for any other reason, e.g. the database is unreachable     |
-| `UNEXPECTED_ERROR`    | Something other than the adapter failed, e.g. a mapper threw                  |
+| Code                     | Meaning                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `USER_ALREADY_EXISTS`    | Another user has one of the unique attributes, e.g. the email is taken        |
+| `USER_NOT_FOUND`         | The user to create a session for does not exist                               |
+| `USER_IN_USE`            | The user can't be deleted because other records still depend on it            |
+| `FIELD_NOT_UNIQUE`       | `findUnique` was called with a field that is not unique, named in the `cause` |
+| `ACCESS_TOKENS_DISABLED` | An access token method was called without the `session.accessToken` option    |
+| `JWT_ERROR`              | `new Nyx` was given an unsuitable `accessToken.key`, `cause` is a `JWTError`  |
+| `ADAPTER_ERROR`          | The adapter failed for any other reason, e.g. the database is unreachable     |
+| `UNEXPECTED_ERROR`       | Something other than the adapter failed, e.g. a mapper threw                  |
 
 The original error is available as `error.cause`. Don't send it to clients, as it can contain database internals.
 
@@ -254,6 +319,7 @@ const nyx = new Nyx({
 | ------- | ---------------------------------------------------------------------------------------------- |
 | `warn`  | `validateToken` failed to refresh `lastVerifiedAt` or to delete an expired session             |
 | `debug` | `validateToken` rejected a token, with the reason: malformed, not found, wrong secret, expired |
+| `debug` | `verifyAccessToken` rejected a token, with the reason                                          |
 
 Tokens and secrets are never logged. Thrown errors aren't either, so your app can handle them once. A logger that throws never affects the result.
 
@@ -265,7 +331,7 @@ A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in th
 
 ### What your app must do
 
-- **Authorize with `validateToken` only,** on the server and on every request. Never grant access based on a session id.
+- **Authorize with `validateToken` or `verifyAccessToken` only,** on the server and on every request. Never grant access based on a session id.
 - **Store the token in an `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict`) cookie.** Never put it in `localStorage`, URLs or logs. `HttpOnly` keeps scripts from reading the token, but doesn't replace protecting against XSS.
 - **Match the cookie's `Max-Age` to the session.** Use `inactivityTimeout`, and set the cookie again after each successful validation to extend it. With only `absoluteTimeout`, use that and set the cookie once, when creating the session.
 - **Protect against CSRF.** nyx-auth doesn't see your requests, and `SameSite` alone doesn't cover requests from your subdomains. Never change state on `GET`, and reject other requests whose `Sec-Fetch-Site` header is missing or not `same-origin`. See the [auth book](https://auth.pilcrowonpaper.com/csrf).
@@ -285,21 +351,28 @@ A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in th
 | `session.inactivityTimeout`     | `TimeSpan`               | 10 days, or none if `absoluteTimeout` is set |
 | `session.absoluteTimeout`       | `TimeSpan`               | (none)                                       |
 | `session.activityCheckInterval` | `TimeSpan`               | 1 hour                                       |
+| `session.accessToken.key`       | `JwtKey`                 | (required to enable access tokens)           |
+| `session.accessToken.expiresIn` | `TimeSpan`               | 5 minutes                                    |
+| `session.accessToken.issuer`    | `string`                 | (none)                                       |
+| `session.accessToken.audience`  | `string`                 | (none)                                       |
 | `user.mapUserAttributes`        | `(attributes) => object` | (required)                                   |
 | `user.createId`                 | `() => string`           | `crypto.randomUUID()`                        |
 
-The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set.
+The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set. With `accessToken`, `expiresIn` must be at least one second and less than both timeouts, and a `secret` at least 32 bytes.
 
 ### `nyx.session`
 
-| Method                                    | Returns                        |
-| ----------------------------------------- | ------------------------------ |
-| `create(userId, attributes)`              | `{ token, value: NyxSession }` |
-| `validateToken(token)`                    | `NyxSession` or `null`         |
-| `invalidate(sessionId)`                   | `boolean` (deleted?)           |
-| `invalidateAll(userId)`                   | `boolean` (deleted any?)       |
-| `invalidateExpiredSessions()`             | `number` (deleted count)       |
-| `updateAttributes(sessionId, attributes)` | `void`                         |
+| Method                                    | Returns                                          |
+| ----------------------------------------- | ------------------------------------------------ |
+| `create(userId, attributes)`              | `{ token, value: NyxSession }`                   |
+| `validateToken(token)`                    | `NyxSession` or `null`                           |
+| `createAccessToken(session)`              | `string`                                         |
+| `verifyAccessToken(accessToken)`          | `AccessTokenSession` or `null`                   |
+| `refresh(token)`                          | `{ accessToken, session: NyxSession }` or `null` |
+| `invalidate(sessionId)`                   | `boolean` (deleted?)                             |
+| `invalidateAll(userId)`                   | `boolean` (deleted any?)                         |
+| `invalidateExpiredSessions()`             | `number` (deleted count)                         |
+| `updateAttributes(sessionId, attributes)` | `void`                                           |
 
 ### `nyx.user`
 
@@ -326,11 +399,12 @@ The constructor throws unless every time span is greater than zero and `activity
 
 ### Types
 
-| Type                       | Description                                                      |
-| -------------------------- | ---------------------------------------------------------------- |
-| `InferSession<typeof nyx>` | The session returned by `validateToken`                          |
-| `InferUser<typeof nyx>`    | The user returned by `nyx.user`, same as `Session["user"]`       |
-| `InferRawUser<typeof nyx>` | The user returned by `nyx.user.raw`, with every stored attribute |
+| Type                                  | Description                                                      |
+| ------------------------------------- | ---------------------------------------------------------------- |
+| `InferSession<typeof nyx>`            | The session returned by `validateToken`                          |
+| `InferAccessTokenSession<typeof nyx>` | The session returned by `verifyAccessToken`                      |
+| `InferUser<typeof nyx>`               | The user returned by `nyx.user`, same as `Session["user"]`       |
+| `InferRawUser<typeof nyx>`            | The user returned by `nyx.user.raw`, with every stored attribute |
 
 ## Custom adapters
 
@@ -405,7 +479,7 @@ throw new AdapterError({ operation: "insertUser", code: "UNIQUE_VIOLATION", caus
 
 ## Acknowledgements
 
-nyx-auth implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts), behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3).
+nyx-auth implements the session design of Lucia's [`auth_session.ts`](https://github.com/lucia-auth/lucia/blob/main/code/auth_session.ts), behind an adapter-based API inspired by [Lucia v3](https://github.com/lucia-auth/lucia/tree/v3). Its JWT checks follow those of [jose](https://github.com/panva/jose).
 
 ## License
 

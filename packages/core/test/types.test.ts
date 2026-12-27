@@ -1,7 +1,8 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
-import type { Adapter, Attributes, InferRawUser, InferSession, InferUser } from "../src";
+import type { Adapter, Attributes, InferAccessTokenSession, InferRawUser, InferSession, InferUser } from "../src";
 import { Nyx } from "../src";
+import type { Jsonify } from "../src/types";
 import { MockAdapter } from "./utils/mock-adapter";
 
 // These are checked by `bun check`: the functions are never called.
@@ -84,6 +85,27 @@ describe("types", () => {
 			expectTypeOf(value).toEqualTypeOf<InferSession<TestNyx>>();
 			expectTypeOf(await nyx.session.validateToken("token")).toEqualTypeOf<InferSession<TestNyx> | null>();
 		};
+	});
+
+	test("Jsonify matches what JSON does to a value", () => {
+		type Input = { date: Date; optional?: Date; nullable: Date | null; list: { at: Date }[]; big: bigint; method(): void; any: unknown };
+		type Output = { date: string; optional?: string; nullable: string | null; list: { at: string }[]; any: unknown };
+		expectTypeOf<Jsonify<Input>>().toEqualTypeOf<Output>();
+	});
+
+	test("access token sessions keep the dates of nyx-auth only", () => {
+		const createDatesNyx = (adapter: TestAdapter) =>
+			new Nyx({
+				adapter,
+				session: { mapSessionAttributes: () => ({ seenAt: new Date() }) },
+				user: { mapUserAttributes: ({ email }) => ({ email, joinedAt: new Date() }) },
+			});
+		type AccessSession = InferAccessTokenSession<ReturnType<typeof createDatesNyx>>;
+
+		expectTypeOf<AccessSession["createdAt"]>().toEqualTypeOf<Date>();
+		expectTypeOf<AccessSession["seenAt"]>().toEqualTypeOf<string>();
+		expectTypeOf<AccessSession["user"]["joinedAt"]>().toEqualTypeOf<string>();
+		expectTypeOf<AccessSession["user"]["email"]>().toEqualTypeOf<string>();
 	});
 
 	test("writes accept the insert attributes only", () => {
