@@ -1,3 +1,31 @@
+## @nyx-auth/core@0.4.0
+
+### Minor Changes
+
+- breaking: add plugins, transactions and a password plugin, and simplify the `Adapter` contract ([#18](https://github.com/islamzaoui/nyx-auth/pull/18))
+
+  Custom adapters have to be rewritten: an `Adapter` now has simple operations for each table, and an optional `transaction`. See [Custom adapters](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#custom-adapters).
+
+  New features:
+  - The `plugins` option adds plugins, whose methods are in `nyx.auth`. You can also [write your own](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#custom-plugins).
+  - The `password` plugin, from `@nyx-auth/core/plugins`, signs users in with a password and an email, username or other identifier.
+  - `nyx.transaction` saves everything done in its callback, or nothing if it throws.
+  - `user.normalize` normalizes user attributes, such as emails, wherever they are written or looked up.
+
+- feat: add access tokens, short-lived JWTs that are verified without the database ([#16](https://github.com/islamzaoui/nyx-auth/pull/16))
+
+  Set the `session.accessToken` option to enable them. The session token then acts as the refresh token, with no changes to your tables or adapter:
+
+  ```ts
+  const { token: refreshToken, value } = await nyx.session.create(userId, attributes);
+  const accessToken = await nyx.session.createAccessToken(value);
+
+  await nyx.session.verifyAccessToken(accessToken); // the session, or `null`
+  await nyx.session.refresh(refreshToken); // `{ accessToken, session }`, or `null`
+  ```
+
+  An access token can't be revoked before it expires, after 5 minutes by default.
+
 ## @nyx-auth/core@0.3.0
 
 ### Minor Changes
