@@ -52,16 +52,16 @@
 	},
 	"devDependencies": {
 		"@electric-sql/pglite": "0.6.4",
+		"@nyx-auth/core": "workspace:*",
 		"@types/bun": "catalog:",
 		"bunup": "catalog:",
 		"drizzle-orm": "catalog:",
 		"mysql2": "3.27.0",
-		"nyx-auth": "workspace:*",
 		"typescript": "catalog:"
 	},
 	"peerDependencies": {
+		"@nyx-auth/core": "workspace:*",
 		"drizzle-orm": "catalog:",
-		"nyx-auth": "workspace:*",
 		"typescript": "^5 || ^6 || ^7"
 	}
 }

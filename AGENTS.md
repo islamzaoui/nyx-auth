@@ -29,7 +29,7 @@ Changelogs render as one bullet per change, grouped under `### Major Changes`, `
 ```text
 ---
 packages:
-  "npm:nyx-auth": minor
+  "npm:@nyx-auth/core": minor
 ---
 
 ## feat: add `nyx.session.updateAttributes` to update session attributes
@@ -61,7 +61,7 @@ The packages are still `0.x`, so breaking changes are minor bumps: write them as
 ```text
 ---
 packages:
-  "npm:nyx-auth": minor
+  "npm:@nyx-auth/core": minor
 ---
 
 ## breaking: rename `nyx.session.invalidateAll` to `nyx.session.invalidateByUser`
@@ -84,7 +84,7 @@ packages:
 ## feat: support partial session attribute updates
 ```
 
-Use the Package ID form (`"npm:nyx-auth"`), not plain names or `group:` refs, since both can pull in more than one package.
+Use the Package ID form (`"npm:@nyx-auth/core"`), not plain names or `group:` refs, since both can pull in more than one package.
 
 ### Rules
 

@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/@nyx-auth/adapter-drizzle)](https://www.npmjs.com/package/@nyx-auth/adapter-drizzle)
 [![License](https://img.shields.io/npm/l/@nyx-auth/adapter-drizzle)](https://github.com/islamzaoui/nyx-auth/blob/main/LICENSE)
 
-[Drizzle ORM](https://orm.drizzle.team) adapter for [`nyx-auth`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core). Supports SQLite, PostgreSQL and MySQL, and infers your session and user types from your tables.
+[Drizzle ORM](https://orm.drizzle.team) adapter for [`@nyx-auth/core`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core). Supports SQLite, PostgreSQL and MySQL, and infers your session and user types from your tables.
 
 ## Contents
 
@@ -21,8 +21,8 @@
 ## Installation
 
 ```bash
-bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
-# or: npm install nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
+bun add @nyx-auth/core @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
+# or: npm install @nyx-auth/core @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
 ```
 
 > [!IMPORTANT]
@@ -188,7 +188,7 @@ Then pass it to the adapter with your tables:
 
 ```ts
 // src/lib/nyx.ts
-import { Nyx } from "nyx-auth";
+import { Nyx } from "@nyx-auth/core";
 import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
 
 import { db } from "./db";
@@ -221,7 +221,7 @@ Each database has its own entry point, so your app only includes the code for th
 | PostgreSQL | `postgresAdapter` | `@nyx-auth/adapter-drizzle/postgres` |
 | MySQL      | `mysqlAdapter`    | `@nyx-auth/adapter-drizzle/mysql`    |
 
-See the [`nyx-auth` README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#readme) for how to use the instance, or the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle) for a complete app.
+See the [`@nyx-auth/core` README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#readme) for how to use the instance, or the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle) for a complete app.
 
 ## Tables for plugins
 

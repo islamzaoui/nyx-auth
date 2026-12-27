@@ -6,7 +6,7 @@ import type { ChangelogEntry, Draft, LogGenerator, PublishPlan, TegamiContext, W
  * Renders changelogs as one bullet per change, grouped by bump type:
  *
  * ```md
- * ## nyx-auth@0.3.0
+ * ## @nyx-auth/core@0.3.0
  *
  * ### Minor Changes
  *

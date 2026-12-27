@@ -1,6 +1,6 @@
+import type { Adapter, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { getTableName, getTableUniqueName } from "drizzle-orm";
-import type { Adapter, Attributes, SessionColumns, UserColumns } from "nyx-auth";
 
 type InferableTable<Select extends object = object> = { $inferSelect: Select; $inferInsert: object };
 

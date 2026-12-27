@@ -1,7 +1,7 @@
 import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
-import type { InferAccessTokenSession } from "nyx-auth";
-import { Nyx, TimeSpan } from "nyx-auth";
-import { password } from "nyx-auth/plugins";
+import type { InferAccessTokenSession } from "@nyx-auth/core";
+import { Nyx, TimeSpan } from "@nyx-auth/core";
+import { password } from "@nyx-auth/core/plugins";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";

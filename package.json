@@ -1,5 +1,5 @@
 {
-	"name": "@nyx-auth/monorepo",
+	"name": "nyx-auth",
 	"private": true,
 	"workspaces": {
 		"packages": [

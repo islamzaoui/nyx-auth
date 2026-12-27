@@ -1,5 +1,5 @@
 {
-	"name": "nyx-auth",
+	"name": "@nyx-auth/core",
 	"version": "0.3.0",
 	"description": "The core library for nyx-auth. Provides the essential session management functionality",
 	"keywords": [

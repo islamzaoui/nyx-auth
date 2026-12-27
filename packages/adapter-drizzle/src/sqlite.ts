@@ -1,12 +1,12 @@
 /**
  * @packageDocumentation
  *
- * Drizzle ORM SQLite adapter for {@link "nyx-auth"!Nyx}.
+ * Drizzle ORM SQLite adapter for {@link "@nyx-auth/core"!Nyx}.
  *
  * ### Installation
  *
  * ```sh
- * bun add nyx-auth @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
+ * bun add @nyx-auth/core @nyx-auth/adapter-drizzle drizzle-orm@1.0.0-rc.6
  * ```
  */
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
@@ -27,7 +27,7 @@ export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
  * ### Example
  *
  * ```ts
- * import { Nyx } from "nyx-auth";
+ * import { Nyx } from "@nyx-auth/core";
  * import { sqliteAdapter } from "@nyx-auth/adapter-drizzle/sqlite";
  * import { db } from "./db";
  * import { sessions, users } from "./db/schema";
