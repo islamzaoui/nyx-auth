@@ -5,7 +5,7 @@ import * as mysql from "drizzle-orm/mysql-core";
 import * as pg from "drizzle-orm/pg-core";
 import * as sqlite from "drizzle-orm/sqlite-core";
 
-import { getUniqueColumn, uniqueColumns } from "../../src/utils/unique";
+import { uniqueKeys } from "../../src/utils/unique";
 
 // `snakeCase` and renamed columns check that columns are matched by key and not by database name
 const pgUsers = pg.snakeCase.table(
@@ -75,23 +75,12 @@ const mysqlUsers = mysql.snakeCase.table(
 	]
 );
 
-describe("uniqueColumns", () => {
+describe("uniqueKeys", () => {
 	test.each([
-		["sqlite", uniqueColumns(sqliteUsers, sqlite.getTableConfig(sqliteUsers))],
-		["postgres", uniqueColumns(pgUsers, pg.getTableConfig(pgUsers))],
-		["mysql", uniqueColumns(mysqlUsers, mysql.getTableConfig(mysqlUsers))],
-	])("finds only the columns that are unique on their own (%s)", (_dialect, columns) => {
-		expect([...columns.keys()]).toEqual(["id", "email", "phoneNumber", "userName"]);
-	});
-
-	test("tells which columns can be used instead", () => {
-		const columns = uniqueColumns(pgUsers, pg.getTableConfig(pgUsers));
-
-		expect(() => getUniqueColumn(pgUsers, columns, "slug")).toThrow(
-			expect.objectContaining({
-				code: "FIELD_NOT_UNIQUE",
-				cause: new Error('"slug" is not a unique column of the "users" table. Unique columns: id, email, phoneNumber, userName'),
-			})
-		);
+		["sqlite", uniqueKeys(sqliteUsers, sqlite.getTableConfig(sqliteUsers))],
+		["postgres", uniqueKeys(pgUsers, pg.getTableConfig(pgUsers))],
+		["mysql", uniqueKeys(mysqlUsers, mysql.getTableConfig(mysqlUsers))],
+	])("finds the columns that identify a row, alone or together (%s)", (_dialect, keys) => {
+		expect(new Set(keys.map((key) => key.join()))).toEqual(new Set(["id", "email", "phoneNumber", "userName", "tenantId,slug"]));
 	});
 });

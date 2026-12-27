@@ -1,22 +1,10 @@
-import type {
-	Adapter,
-	Attributes,
-	DatabaseSession,
-	DatabaseSessionUpdate,
-	DatabaseSessionWithUser,
-	DatabaseUser,
-	DatabaseUserUpdate,
-	SessionExpiryCutoffs,
-} from "@nyx-auth/core";
-import type { Column, ColumnBaseConfig } from "drizzle-orm";
-import { eq, lte, or } from "drizzle-orm";
-import type { MySqlAsyncDatabase, MySqlColumn, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
-import { getTableConfig } from "drizzle-orm/mysql-core";
-import { stripSessionReservedAttributes, stripUserReservedAttributes } from "../utils/attributes";
-import { toAdapterError } from "../utils/errors";
-import type { SessionColumns, UserColumns } from "../utils/rows";
-import { mapJoinedRow, mapRowToSession, mapRowToUser } from "../utils/rows";
-import { getUniqueColumn, uniqueColumns } from "../utils/unique";
+import type { SessionColumns, UserColumns } from "@nyx-auth/core";
+import type { ColumnBaseConfig } from "drizzle-orm";
+import { and, count, eq, getColumns, is, SQL, sql } from "drizzle-orm";
+import type { MySqlAsyncDatabase, MySqlColumn, MySqlTable, MySqlTableWithColumns } from "drizzle-orm/mysql-core";
+import { alias, getTableConfig } from "drizzle-orm/mysql-core";
+import { type Driver, type Queries, type Row, supportsTransactions } from "../utils/adapter";
+import { uniqueKeys } from "../utils/unique";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = MySqlColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }, any>;
@@ -50,194 +38,101 @@ export type MySQLUserTable = MySqlTableWithColumns<{
 	name: any;
 }>;
 
-export function createMySQLAdapter<A extends Attributes, UA extends Attributes>(
+/** Any other MySQL table, for the plugins that need one. */
+export type MySQLPluginTable = MySqlTable<{
+	dialect: "mysql";
+	isAlias: boolean;
+	columns: Record<string, MySqlColumn<any, any>>;
+	schema: any;
+	name: any;
+}>;
+
+/** @param transaction - Runs the callback in a transaction, or just runs it if that isn't possible or needed. */
+function createQueries(
 	db: MySqlAsyncDatabase<any, any>,
-	sessionTable: MySQLSessionTable,
-	userTable: MySQLUserTable
-): Adapter<A, UA> {
-	return new MySQLCoreAdapter<A, UA>(db, sessionTable, userTable);
+	transaction: <Result>(run: (db: MySqlAsyncDatabase<any, any>) => Promise<Result>) => Promise<Result>
+): Queries {
+	return {
+		select: (table, { fields, joins, where, orderBy, limit, offset }) => {
+			let query = db
+				.select(fields as Record<string, MySqlColumn>)
+				.from(table as MySqlTable)
+				.where(where)
+				.orderBy(...orderBy)
+				.$dynamic();
+			for (const join of joins) query = query.leftJoin(join.table as MySqlTable, join.on);
+			if (limit !== undefined) query = query.limit(limit);
+			if (offset !== undefined) query = query.offset(offset);
+			return query;
+		},
+		count: async (table, where) => {
+			const [row] = await db
+				.select({ count: count() })
+				.from(table as MySqlTable)
+				.where(where);
+			return row?.count ?? 0;
+		},
+		// MySQL has no RETURNING, so the inserted row is read back, in the same
+		// transaction for a concurrent delete or replica lag not to hide it
+		insert: (target, row) =>
+			transaction(async (tx) => {
+				const table = target as MySqlTable;
+				const values = await withKeyDefaults(tx, table, row);
+				const [generated] = await tx.insert(table).values(values).$returningId();
+				const [inserted] = await tx
+					.select()
+					.from(table)
+					.where(findInserted(table, { ...values, ...generated }))
+					.limit(1);
+				return inserted;
+			}),
+		insertMany: (table, rows) => db.insert(table as MySqlTable).values(rows),
+		update: async (table, where, values) =>
+			affectedRows(
+				await db
+					.update(table as MySqlTable)
+					.set(values)
+					.where(where)
+			),
+		delete: async (table, where) => affectedRows(await db.delete(table as MySqlTable).where(where)),
+	};
 }
 
-class MySQLCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
-	private db: MySqlAsyncDatabase<any, any>;
-	private sessionTable: MySQLSessionTable;
-	private userTable: MySQLUserTable;
-	private uniqueUserColumns: Map<string, Column> | undefined;
+/** Computes the defaults that MySQL would give to the columns of unique keys, such as `(uuid())`, to know them. */
+async function withKeyDefaults(db: MySqlAsyncDatabase<any, any>, table: MySqlTable, row: Row): Promise<Row> {
+	const keys = uniqueKeys(table, getTableConfig(table));
+	const columns = getColumns(table);
+	const isKnown = (name: string) => row[name] !== undefined || Object(columns[name]).autoIncrement === true;
+	if (keys.some((key) => key.every(isKnown))) return row;
 
-	constructor(db: MySqlAsyncDatabase<any, any>, sessionTable: MySQLSessionTable, userTable: MySQLUserTable) {
-		this.db = db;
-		this.sessionTable = sessionTable;
-		this.userTable = userTable;
+	const result = { ...row };
+	for (const name of new Set(keys.flat())) {
+		const value: unknown = columns[name]?.default;
+		if (isKnown(name) || value === undefined) continue;
+		if (!is(value, SQL)) result[name] = value;
+		else [{ value: result[name] } = { value: undefined }] = await db.select({ value }).from(sql`(select 1) as nyx_default`);
 	}
+	return result;
+}
 
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
-		// MySQL has no RETURNING, so the inserted row is read back. The
-		// read-back is done inside the same transaction so a concurrent
-		// delete or replica lag cannot make it miss the inserted row.
-		return this.db
-			.transaction(async (tx) => {
-				await tx.insert(this.sessionTable).values({
-					id: session.id,
-					userId: session.userId,
-					secretHash: session.secretHash,
-					createdAt: session.createdAt,
-					lastVerifiedAt: session.lastVerifiedAt,
-					...stripSessionReservedAttributes(session.attributes),
-				});
-				const [inserted] = await tx.select().from(this.sessionTable).where(eq(this.sessionTable.id, session.id)).limit(1);
-				if (!inserted) {
-					throw new Error("Failed to retrieve inserted session");
-				}
-				return inserted;
-			})
-			.then((row) => mapRowToSession<A["select"]>(row))
-			.catch((cause) => {
-				throw toAdapterError("mysql", "insertSession", cause);
-			});
-	}
+/** Matches the inserted row by one of its unique keys, or by all of its values if it has none. */
+function findInserted(table: MySqlTable, row: Row): SQL | undefined {
+	const columns = getColumns(table);
+	const isSet = (name: string) => row[name] !== undefined && row[name] !== null;
+	const key = uniqueKeys(table, getTableConfig(table)).find((names) => names.every(isSet)) ?? Object.keys(columns).filter(isSet);
+	return and(...key.flatMap((name) => (columns[name] ? [eq(columns[name], row[name])] : [])));
+}
 
-	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<A["insert"]>): Promise<void> {
-		const values = stripSessionReservedAttributes(session.attributes);
-		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
-
-		if (Object.keys(values).length === 0) return;
-
-		return this.db
-			.update(this.sessionTable)
-			.set(values)
-			.where(eq(this.sessionTable.id, sessionId))
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("mysql", "updateSessionbyId", cause);
-			});
-	}
-
-	async deleteSessionById(sessionId: string): Promise<boolean> {
-		return this.db
-			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.id, sessionId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => {
-				throw toAdapterError("mysql", "deleteSessionById", cause);
-			});
-	}
-
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
-		return this.db
-			.delete(this.sessionTable)
-			.where(eq(this.sessionTable.userId, userId))
-			.then((result) => affectedRows(result) > 0)
-			.catch((cause) => {
-				throw toAdapterError("mysql", "deleteSessionsByUserId", cause);
-			});
-	}
-
-	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
-		const expired = or(
-			cutoffs.lastVerifiedAt && lte(this.sessionTable.lastVerifiedAt, cutoffs.lastVerifiedAt),
-			cutoffs.createdAt && lte(this.sessionTable.createdAt, cutoffs.createdAt)
-		);
-		// Without a condition, the query would delete every session
-		if (!expired) return 0;
-
-		return this.db
-			.delete(this.sessionTable)
-			.where(expired)
-			.then((result) => affectedRows(result))
-			.catch((cause) => {
-				throw toAdapterError("mysql", "deleteExpiredSessions", cause);
-			});
-	}
-
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
-		return this.db
-			.transaction(async (tx) => {
-				await tx.insert(this.userTable).values({
-					id: user.id,
-					...stripUserReservedAttributes(user.attributes),
-				});
-				const [inserted] = await tx.select().from(this.userTable).where(eq(this.userTable.id, user.id)).limit(1);
-				if (!inserted) {
-					throw new Error("Failed to retrieve inserted user");
-				}
-				return inserted;
-			})
-			.then((row) => mapRowToUser<UA["select"]>(row))
-			.catch((cause) => {
-				throw toAdapterError("mysql", "insertUser", cause);
-			});
-	}
-
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
-		return this.db
-			.select()
-			.from(this.userTable)
-			.where(eq(this.userTable.id, userId))
-			.limit(1)
-			.then(([row]) => {
-				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("mysql", "findUserById", cause);
-			});
-	}
-
-	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
-		// Read on first use, as the config may reference tables that are not defined yet at construction
-		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
-		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
-
-		return this.db
-			.select()
-			.from(this.userTable)
-			.where(eq(column, value))
-			.limit(1)
-			.then(([row]) => {
-				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("mysql", "findUserByUnique", cause);
-			});
-	}
-
-	async updateUserbyId(userId: string, user: DatabaseUserUpdate<UA["insert"]>): Promise<void> {
-		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return;
-
-		return this.db
-			.update(this.userTable)
-			.set(values)
-			.where(eq(this.userTable.id, userId))
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("mysql", "updateUserbyId", cause);
-			});
-	}
-
-	async deleteUserById(userId: string): Promise<void> {
-		return this.db
-			.delete(this.userTable)
-			.where(eq(this.userTable.id, userId))
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("mysql", "deleteUserById", cause);
-			});
-	}
-
-	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<A["select"], UA["select"]> | null> {
-		return this.db
-			.select({ session: this.sessionTable, user: this.userTable })
-			.from(this.sessionTable)
-			.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
-			.where(eq(this.sessionTable.id, sessionId))
-			.limit(1)
-			.then(([row]) => (row ? mapJoinedRow<A["select"], UA["select"]>(row) : null))
-			.catch((cause) => {
-				throw toAdapterError("mysql", "findSessionWithUserById", cause);
-			});
-	}
+export function createMySQLDriver(db: MySqlAsyncDatabase<any, any>): Driver {
+	const transactions = supportsTransactions(db);
+	return {
+		dialect: "mysql",
+		config: (table) => getTableConfig(table as MySqlTable),
+		alias: (table, name) => alias(table as MySqlTable, name),
+		queries: createQueries(db, (run) => (transactions ? db.transaction(run) : run(db))),
+		...(transactions && { transaction: (run) => db.transaction((tx) => run(createQueries(tx, (run) => run(tx)))) }),
+		maxParameters: 30_000,
+	};
 }
 
 // MySQL drivers report affected rows differently: the mysql2 driver returns a

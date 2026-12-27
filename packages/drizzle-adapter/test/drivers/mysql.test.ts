@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { blob, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { sql } from "drizzle-orm";
+import { blob, int, mysqlTable, primaryKey, text, timestamp, unique, varchar } from "drizzle-orm/mysql-core";
 import { drizzle } from "drizzle-orm/mysql2";
 import { createPool } from "mysql2";
 import { affectedRows } from "../../src/drivers/mysql";
@@ -34,6 +35,37 @@ function sessionsTable(name: string) {
 	return mysqlTable(name, { ...baseColumns, secretHash: blob("secret_hash", { mode: "buffer" }).notNull() });
 }
 
+function accountsTable(name: string) {
+	return mysqlTable(
+		name,
+		{
+			provider: varchar("provider", { length: 255, enum: ["google", "github"] }).notNull(),
+			providerAccountId: varchar("provider_account_id", { length: 255 }).notNull(),
+			userId: varchar("user_id", { length: 255 }).notNull(),
+			label: varchar("label", { length: 255 }),
+		},
+		(t) => [primaryKey({ columns: [t.provider, t.providerAccountId] }), unique().on(t.userId, t.label)]
+	);
+}
+
+const accounts = accountsTable("accounts");
+const organizations = mysqlTable("organizations", {
+	id: varchar("id", { length: 255 })
+		.primaryKey()
+		.$default(() => crypto.randomUUID()),
+	name: varchar("name", { length: 255 }).notNull(),
+	createdAt: timestamp("created_at", { fsp: 3 }).notNull(),
+});
+const members = mysqlTable(
+	"members",
+	{
+		organizationId: varchar("organization_id", { length: 255 }).notNull(),
+		userId: varchar("user_id", { length: 255 }).notNull(),
+		role: varchar("role", { length: 255 }).notNull(),
+		visits: int("visits").notNull().default(0),
+	},
+	(t) => [primaryKey({ columns: [t.organizationId, t.userId] })]
+);
 const users = usersTable("users");
 const sessions = sessionsTable("sessions");
 const restrictSessions = sessionsTable("restrict_sessions");
@@ -72,16 +104,40 @@ async function open(): Promise<TestDatabase> {
 	await client.query(createSessionsSql("orphan_sessions"));
 	await client.query(createSessionsSql("text_hash_sessions", { hash: "TEXT" }));
 
+	await client.query(`CREATE TABLE accounts (
+		provider VARCHAR(255) NOT NULL,
+		provider_account_id VARCHAR(255) NOT NULL,
+		user_id VARCHAR(255) NOT NULL,
+		label VARCHAR(255),
+		PRIMARY KEY (provider, provider_account_id),
+		UNIQUE (user_id, label),
+		FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+	)`);
+
+	await client.query("CREATE TABLE organizations (id VARCHAR(255) PRIMARY KEY, name VARCHAR(255) NOT NULL, created_at TIMESTAMP(3) NOT NULL)");
+	await client.query(`CREATE TABLE members (
+		organization_id VARCHAR(255) NOT NULL,
+		user_id VARCHAR(255) NOT NULL,
+		role VARCHAR(255) NOT NULL,
+		visits INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (organization_id, user_id),
+		FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
+	)`);
+
 	const db = drizzle({ client: pool });
 	return {
-		adapter: mysqlAdapter({ db, tables: { sessions, users } }),
-		restrictAdapter: mysqlAdapter({ db, tables: { sessions: restrictSessions, users } }),
-		orphanAdapter: mysqlAdapter({ db, tables: { sessions: orphanSessions, users } }),
+		adapter: mysqlAdapter({ db, tables: { sessions, users, accounts, organizations, members } }),
+		restrictAdapter: mysqlAdapter({ db, tables: { sessions: restrictSessions, users, accounts } }),
+		orphanAdapter: mysqlAdapter({ db, tables: { sessions: orphanSessions, users, accounts } }),
 		// @ts-expect-error -- a text secretHash column is the misconfiguration under test
-		textHashAdapter: mysqlAdapter({ db, tables: { sessions: textHashSessions, users } }),
-		missingAdapter: mysqlAdapter({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
+		textHashAdapter: mysqlAdapter({ db, tables: { sessions: textHashSessions, users, accounts } }),
+		missingAdapter: mysqlAdapter({
+			db,
+			tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users"), accounts: accountsTable("missing_accounts") },
+		}),
 		async reset() {
-			for (const table of [sessions, restrictSessions, orphanSessions, textHashSessions, users]) await db.delete(table);
+			for (const table of [members, organizations, accounts, sessions, restrictSessions, orphanSessions, textHashSessions, users])
+				await db.delete(table);
 		},
 		async close() {
 			await client.end();
@@ -92,6 +148,33 @@ async function open(): Promise<TestDatabase> {
 }
 
 testDriver("mysql", open, { skip: !url });
+
+describe.skipIf(!url)("mysql generated values", () => {
+	test("insert returns the row, whatever generates its key", async () => {
+		const database = `nyx_auth_test_${crypto.randomUUID().replaceAll("-", "")}`;
+		const admin = createPool({ uri: url, connectionLimit: 1 }).promise();
+		await admin.query(`CREATE DATABASE ${database}`);
+		const pool = createPool({ uri: url, database });
+		await pool.promise().query("CREATE TABLE uuids (id VARCHAR(255) PRIMARY KEY DEFAULT (uuid()), name TEXT)");
+		await pool.promise().query("CREATE TABLE numbers (id INT AUTO_INCREMENT PRIMARY KEY, name TEXT)");
+		await pool.promise().query("CREATE TABLE keyless (name VARCHAR(255), role VARCHAR(255) DEFAULT 'member')");
+
+		const uuids = mysqlTable("uuids", { id: varchar({ length: 255 }).primaryKey().default(sql`(uuid())`), name: text() });
+		const numbers = mysqlTable("numbers", { id: int().autoincrement().primaryKey(), name: text() });
+		const keyless = mysqlTable("keyless", { name: varchar({ length: 255 }), role: varchar({ length: 255 }).default("member") });
+		const { tables } = mysqlAdapter({ db: drizzle({ client: pool }), tables: { sessions, users, uuids, numbers, keyless } });
+
+		await tables.uuids.insert({ name: "other" });
+		expect(await tables.uuids.insert({ name: "a" })).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), name: "a" });
+		expect(await tables.numbers.insert({ name: "a" })).toEqual({ id: 1, name: "a" });
+		expect(await tables.numbers.insert({ name: "b" })).toEqual({ id: 2, name: "b" });
+		expect(await tables.keyless.insert({ name: "a" })).toEqual({ name: "a", role: "member" });
+
+		await pool.promise().end();
+		await admin.query(`DROP DATABASE ${database}`);
+		await admin.end();
+	});
+});
 
 describe("affectedRows", () => {
 	test("normalizes mysql2 tuple results", () => {

@@ -2,7 +2,7 @@ import type { AdapterErrorCode } from "@nyx-auth/core";
 import { AdapterError } from "@nyx-auth/core";
 import { DrizzleQueryError } from "drizzle-orm";
 
-type Dialect = "sqlite" | "postgres" | "mysql";
+export type Dialect = "sqlite" | "postgres" | "mysql";
 type DriverError = Error & { code?: unknown; errno?: unknown };
 
 // PostgreSQL drivers expose the SQLSTATE as `code`, except Bun's, which uses `errno`.
@@ -10,6 +10,8 @@ const PG_CODES: Record<string, AdapterErrorCode> = {
 	"23505": "UNIQUE_VIOLATION",
 	"23503": "FOREIGN_KEY_VIOLATION",
 	"23001": "FOREIGN_KEY_VIOLATION",
+	"40001": "CONFLICT",
+	"40P01": "CONFLICT",
 };
 
 const MYSQL_CODES: Record<string, AdapterErrorCode> = {
@@ -19,6 +21,7 @@ const MYSQL_CODES: Record<string, AdapterErrorCode> = {
 	"1217": "FOREIGN_KEY_VIOLATION",
 	"1451": "FOREIGN_KEY_VIOLATION",
 	"1452": "FOREIGN_KEY_VIOLATION",
+	"1213": "CONFLICT",
 };
 
 function classify(dialect: Dialect, error: DriverError): AdapterErrorCode | undefined {
@@ -31,6 +34,8 @@ function classify(dialect: Dialect, error: DriverError): AdapterErrorCode | unde
 			// Error codes differ between SQLite drivers, but they all keep SQLite's own message.
 			if (error.message.includes("UNIQUE constraint failed")) return "UNIQUE_VIOLATION";
 			if (error.message.includes("FOREIGN KEY constraint failed")) return "FOREIGN_KEY_VIOLATION";
+			// Another connection is writing
+			if (/database (table )?is locked/.test(error.message)) return "CONFLICT";
 			return undefined;
 	}
 }

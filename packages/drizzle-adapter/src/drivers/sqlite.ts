@@ -1,22 +1,10 @@
-import type {
-	Adapter,
-	Attributes,
-	DatabaseSession,
-	DatabaseSessionUpdate,
-	DatabaseSessionWithUser,
-	DatabaseUser,
-	DatabaseUserUpdate,
-	SessionExpiryCutoffs,
-} from "@nyx-auth/core";
-import type { Column, ColumnBaseConfig } from "drizzle-orm";
-import { eq, lte, or } from "drizzle-orm";
-import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
-import { getTableConfig } from "drizzle-orm/sqlite-core";
-import { stripSessionReservedAttributes, stripUserReservedAttributes } from "../utils/attributes";
-import { toAdapterError } from "../utils/errors";
-import type { SessionColumns, UserColumns } from "../utils/rows";
-import { mapJoinedRow, mapRowToSession, mapRowToUser } from "../utils/rows";
-import { getUniqueColumn, uniqueColumns } from "../utils/unique";
+import type { SessionColumns, UserColumns } from "@nyx-auth/core";
+import type { ColumnBaseConfig } from "drizzle-orm";
+import { count } from "drizzle-orm";
+import type { SQLiteAsyncDatabase, SQLiteColumn, SQLiteTable, SQLiteTableWithColumns } from "drizzle-orm/sqlite-core";
+import { alias, getTableConfig } from "drizzle-orm/sqlite-core";
+import { type Driver, type Queries, type Returned, type Row, sessionKind, supportsTransactions } from "../utils/adapter";
+import { runReplayed } from "../utils/replay";
 
 /** A `NOT NULL` column holding `Data`. */
 type RequiredColumn<Data> = SQLiteColumn<ColumnBaseConfig<any> & { data: Data; notNull: true }>;
@@ -50,182 +38,110 @@ export type SQLiteUserTable = SQLiteTableWithColumns<{
 	name: any;
 }>;
 
-export function createSQLiteAdapter<A extends Attributes, UA extends Attributes>(
-	db: SQLiteAsyncDatabase<any, any, any>,
-	sessionTable: SQLiteSessionTable,
-	userTable: SQLiteUserTable
-): Adapter<A, UA> {
-	return new SQLiteCoreAdapter<A, UA>(db, sessionTable, userTable);
+/** Any other SQLite table, for the plugins that need one. */
+export type SQLitePluginTable = SQLiteTable<{
+	dialect: "sqlite";
+	isAlias: boolean;
+	columns: Record<string, SQLiteColumn<any>>;
+	schema: any;
+	name: any;
+}>;
+
+/** Applies a function to the result of a query, right away if the driver is synchronous. */
+function map<Input, Output>(result: Returned<Input>, transform: (result: Input) => Output): Returned<Output> {
+	return typeof result === "object" && result !== null && "then" in result ? result.then(transform) : transform(result);
 }
 
-class SQLiteCoreAdapter<A extends Attributes, UA extends Attributes> implements Adapter<A, UA> {
-	private db: SQLiteAsyncDatabase<any, any, any>;
-	private sessionTable: SQLiteSessionTable;
-	private userTable: SQLiteUserTable;
-	private uniqueUserColumns: Map<string, Column> | undefined;
-
-	constructor(db: SQLiteAsyncDatabase<any, any, any>, sessionTable: SQLiteSessionTable, userTable: SQLiteUserTable) {
-		this.db = db;
-		this.sessionTable = sessionTable;
-		this.userTable = userTable;
-	}
-
-	async insertSession(session: DatabaseSession<A["insert"]>): Promise<DatabaseSession<A["select"]>> {
-		return Promise.resolve()
-			.then(() =>
-				this.db
-					.insert(this.sessionTable)
-					.values({
-						id: session.id,
-						userId: session.userId,
-						secretHash: session.secretHash,
-						createdAt: session.createdAt,
-						lastVerifiedAt: session.lastVerifiedAt,
-						...stripSessionReservedAttributes(session.attributes),
-					})
+function createQueries(db: SQLiteAsyncDatabase<any, any, any>): Queries {
+	return {
+		select: (table, { fields, joins, where, orderBy, limit, offset }) => {
+			let query = db
+				.select(fields as Record<string, SQLiteColumn>)
+				.from(table as SQLiteTable)
+				.where(where)
+				.orderBy(...orderBy)
+				.$dynamic();
+			for (const join of joins) query = query.leftJoin(join.table as SQLiteTable, join.on);
+			if (limit !== undefined) query = query.limit(limit);
+			if (offset !== undefined) query = query.offset(offset);
+			return query.all();
+		},
+		count: (table, where) =>
+			map(
+				db
+					.select({ count: count() })
+					.from(table as SQLiteTable)
+					.where(where)
+					.get(),
+				(row) => row?.count ?? 0
+			),
+		// Drizzle can't type the rows of a table it only knows at runtime
+		insert: (table, row) =>
+			map(
+				db
+					.insert(table as SQLiteTable)
+					.values(row)
 					.returning()
-					.all()
-			)
-			.then(([row]) => {
-				if (!row) throw new Error("Failed to retrieve inserted session");
-				return mapRowToSession<A["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "insertSession", cause);
-			});
-	}
-
-	async updateSessionbyId(sessionId: string, session: DatabaseSessionUpdate<A["insert"]>): Promise<void> {
-		const values = stripSessionReservedAttributes(session.attributes);
-		if (session.lastVerifiedAt !== undefined) values.lastVerifiedAt = session.lastVerifiedAt;
-
-		if (Object.keys(values).length === 0) return;
-
-		return Promise.resolve()
-			.then(() => this.db.update(this.sessionTable).set(values).where(eq(this.sessionTable.id, sessionId)).run())
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "updateSessionbyId", cause);
-			});
-	}
-
-	async deleteSessionById(sessionId: string): Promise<boolean> {
-		return Promise.resolve()
-			.then(() => this.db.delete(this.sessionTable).where(eq(this.sessionTable.id, sessionId)).returning({ id: this.sessionTable.id }).all())
-			.then((deleted) => deleted.length > 0)
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "deleteSessionById", cause);
-			});
-	}
-
-	async deleteSessionsByUserId(userId: string): Promise<boolean> {
-		return Promise.resolve()
-			.then(() => this.db.delete(this.sessionTable).where(eq(this.sessionTable.userId, userId)).returning({ id: this.sessionTable.id }).all())
-			.then((deleted) => deleted.length > 0)
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "deleteSessionsByUserId", cause);
-			});
-	}
-
-	async deleteExpiredSessions(cutoffs: SessionExpiryCutoffs): Promise<number> {
-		const expired = or(
-			cutoffs.lastVerifiedAt && lte(this.sessionTable.lastVerifiedAt, cutoffs.lastVerifiedAt),
-			cutoffs.createdAt && lte(this.sessionTable.createdAt, cutoffs.createdAt)
-		);
-		// Without a condition, the query would delete every session
-		if (!expired) return 0;
-
-		return Promise.resolve()
-			.then(() => this.db.delete(this.sessionTable).where(expired).returning({ id: this.sessionTable.id }).all())
-			.then((deleted) => deleted.length)
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "deleteExpiredSessions", cause);
-			});
-	}
-
-	async insertUser(user: DatabaseUser<UA["insert"]>): Promise<DatabaseUser<UA["select"]>> {
-		return Promise.resolve()
-			.then(() =>
-				this.db
-					.insert(this.userTable)
-					.values({
-						id: user.id,
-						...stripUserReservedAttributes(user.attributes),
-					})
+					.all(),
+				(rows) => rows[0] as Row | undefined
+			),
+		insertMany: (table, rows) => {
+			const query = db.insert(table as SQLiteTable).values(rows);
+			// Only used to repeat them, see `runReplayed`
+			return isSync(db) ? query.returning().all() : query.run();
+		},
+		update: (table, where, values) =>
+			map(
+				db
+					.update(table as SQLiteTable)
+					.set(values)
+					.where(where)
 					.returning()
-					.all()
-			)
-			.then(([row]) => {
-				if (!row) throw new Error("Failed to retrieve inserted user");
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "insertUser", cause);
-			});
-	}
+					.all(),
+				(rows) => rows.length
+			),
+		delete: (table, where) =>
+			map(
+				db
+					.delete(table as SQLiteTable)
+					.where(where)
+					.returning()
+					.all(),
+				(rows) => rows.length
+			),
+	};
+}
 
-	async findUserById(userId: string): Promise<DatabaseUser<UA["select"]> | null> {
-		return Promise.resolve()
-			.then(() => this.db.select().from(this.userTable).where(eq(this.userTable.id, userId)).get())
-			.then((row) => {
-				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "findUserById", cause);
-			});
-	}
+function isSync(db: SQLiteAsyncDatabase<any, any, any>): boolean {
+	return Reflect.get(db, "resultKind") === "sync";
+}
 
-	async findUserByUnique(field: string, value: unknown): Promise<DatabaseUser<UA["select"]> | null> {
-		// Read on first use, as the config may reference tables that are not defined yet at construction
-		this.uniqueUserColumns ??= uniqueColumns(this.userTable, getTableConfig(this.userTable));
-		const column = getUniqueColumn(this.userTable, this.uniqueUserColumns, field);
+/** Runs a synchronous callback in a transaction, whose result Drizzle's types assume to be a promise. */
+function transactSync<Result>(db: SQLiteAsyncDatabase<any, any, any>, run: (queries: Queries) => Result): Result {
+	let result: { value: Result } | undefined;
+	db.transaction((tx): any => {
+		result = { value: run(createQueries(tx)) };
+	});
+	if (!result) throw new Error("The transaction was not run");
+	return result.value;
+}
 
-		return Promise.resolve()
-			.then(() => this.db.select().from(this.userTable).where(eq(column, value)).get())
-			.then((row) => {
-				if (!row) return null;
-				return mapRowToUser<UA["select"]>(row);
-			})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "findUserByUnique", cause);
-			});
-	}
+/** Cloudflare allows fewer parameters than SQLite. */
+const LIMITED_SESSIONS = new Set(["SQLiteD1Session", "SQLiteDOSession"]);
 
-	async updateUserbyId(userId: string, user: DatabaseUserUpdate<UA["insert"]>): Promise<void> {
-		const values = stripUserReservedAttributes(user.attributes);
-		if (Object.keys(values).length === 0) return;
-
-		return Promise.resolve()
-			.then(() => this.db.update(this.userTable).set(values).where(eq(this.userTable.id, userId)).run())
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "updateUserbyId", cause);
-			});
-	}
-
-	async deleteUserById(userId: string): Promise<void> {
-		return Promise.resolve()
-			.then(() => this.db.delete(this.userTable).where(eq(this.userTable.id, userId)).run())
-			.then(() => {})
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "deleteUserById", cause);
-			});
-	}
-
-	async findSessionWithUserById(sessionId: string): Promise<DatabaseSessionWithUser<A["select"], UA["select"]> | null> {
-		return Promise.resolve()
-			.then(() =>
-				this.db
-					.select({ session: this.sessionTable, user: this.userTable })
-					.from(this.sessionTable)
-					.innerJoin(this.userTable, eq(this.sessionTable.userId, this.userTable.id))
-					.where(eq(this.sessionTable.id, sessionId))
-					.get()
-			)
-			.then((row) => (row ? mapJoinedRow<A["select"], UA["select"]>(row) : null))
-			.catch((cause) => {
-				throw toAdapterError("sqlite", "findSessionWithUserById", cause);
-			});
-	}
+export function createSQLiteDriver(db: SQLiteAsyncDatabase<any, any, any>): Driver {
+	const queries = createQueries(db);
+	return {
+		dialect: "sqlite",
+		config: (table) => getTableConfig(table as SQLiteTable),
+		alias: (table, name) => alias(table as SQLiteTable, name),
+		queries,
+		...(supportsTransactions(db) && {
+			transaction: async (run) => {
+				if (isSync(db)) return runReplayed(queries, (callback) => transactSync(db, callback), run);
+				return db.transaction((tx) => run(createQueries(tx)));
+			},
+		}),
+		maxParameters: LIMITED_SESSIONS.has(sessionKind(db)) ? 100 : 999,
+	};
 }

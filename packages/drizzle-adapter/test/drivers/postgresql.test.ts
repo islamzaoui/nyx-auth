@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { PGlite } from "@electric-sql/pglite";
-import { bytea, pgSchema, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { bytea, integer, pgSchema, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/pglite";
 
 import { postgresAdapter } from "../../src/postgres";
@@ -29,6 +29,37 @@ function sessionsTable(name: string) {
 	return pgTable(name, { ...baseColumns, secretHash: bytea("secret_hash").notNull() });
 }
 
+function accountsTable(name: string) {
+	return pgTable(
+		name,
+		{
+			provider: text("provider", { enum: ["google", "github"] }).notNull(),
+			providerAccountId: text("provider_account_id").notNull(),
+			userId: text("user_id").notNull(),
+			label: text("label"),
+		},
+		(t) => [primaryKey({ columns: [t.provider, t.providerAccountId] }), unique().on(t.userId, t.label)]
+	);
+}
+
+const accounts = accountsTable("accounts");
+const organizations = pgTable("organizations", {
+	id: text("id")
+		.primaryKey()
+		.$default(() => crypto.randomUUID()),
+	name: text("name").notNull(),
+	createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+});
+const members = pgTable(
+	"members",
+	{
+		organizationId: text("organization_id").notNull(),
+		userId: text("user_id").notNull(),
+		role: text("role").notNull(),
+		visits: integer("visits").notNull().default(0),
+	},
+	(t) => [primaryKey({ columns: [t.organizationId, t.userId] })]
+);
 const users = usersTable("users");
 const sessions = sessionsTable("sessions");
 const restrictSessions = sessionsTable("restrict_sessions");
@@ -50,22 +81,43 @@ async function open(): Promise<TestDatabase> {
 	const client = await PGlite.create();
 	await client.exec(`
 		CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT, role TEXT NOT NULL DEFAULT 'member');
+		CREATE TABLE accounts (
+			provider TEXT NOT NULL,
+			provider_account_id TEXT NOT NULL,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			label TEXT,
+			PRIMARY KEY (provider, provider_account_id),
+		UNIQUE (user_id, label)
+		);
 		${createSessionsSql("sessions", { userId: "REFERENCES users(id) ON DELETE CASCADE" })}
 		${createSessionsSql("restrict_sessions", { userId: "REFERENCES users(id)" })}
 		${createSessionsSql("orphan_sessions")}
 		${createSessionsSql("text_hash_sessions", { hash: "TEXT" })}
+		CREATE TABLE organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL);
+		CREATE TABLE members (
+		organization_id TEXT NOT NULL,
+		user_id TEXT NOT NULL,
+		role TEXT NOT NULL,
+		visits INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (organization_id, user_id),
+		FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE CASCADE
+	);
 	`);
 
 	const db = drizzle({ client });
 	return {
-		adapter: postgresAdapter({ db, tables: { sessions, users } }),
-		restrictAdapter: postgresAdapter({ db, tables: { sessions: restrictSessions, users } }),
-		orphanAdapter: postgresAdapter({ db, tables: { sessions: orphanSessions, users } }),
+		adapter: postgresAdapter({ db, tables: { sessions, users, accounts, organizations, members } }),
+		restrictAdapter: postgresAdapter({ db, tables: { sessions: restrictSessions, users, accounts } }),
+		orphanAdapter: postgresAdapter({ db, tables: { sessions: orphanSessions, users, accounts } }),
 		// @ts-expect-error -- a text secretHash column is the misconfiguration under test
-		textHashAdapter: postgresAdapter({ db, tables: { sessions: textHashSessions, users } }),
-		missingAdapter: postgresAdapter({ db, tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users") } }),
+		textHashAdapter: postgresAdapter({ db, tables: { sessions: textHashSessions, users, accounts } }),
+		missingAdapter: postgresAdapter({
+			db,
+			tables: { sessions: sessionsTable("missing_sessions"), users: usersTable("missing_users"), accounts: accountsTable("missing_accounts") },
+		}),
 		async reset() {
-			for (const table of [sessions, restrictSessions, orphanSessions, textHashSessions, users]) await db.delete(table);
+			for (const table of [members, organizations, accounts, sessions, restrictSessions, orphanSessions, textHashSessions, users])
+				await db.delete(table);
 		},
 		async close() {
 			await client.close();
@@ -83,10 +135,11 @@ test("postgresql driver joins same-named tables in different schemas", async () 
 	const adapter = postgresAdapter({ db: drizzle({ client }), tables: { sessions, users } });
 
 	const now = new Date();
-	await adapter.insertUser({ id: "u1", attributes: {} });
-	await adapter.insertSession({ id: "s1", userId: "u1", secretHash: new Uint8Array(32), createdAt: now, lastVerifiedAt: now, attributes: {} });
+	await adapter.tables.users.insert({ id: "u1" });
+	await adapter.tables.sessions.insert({ id: "s1", userId: "u1", secretHash: Buffer.alloc(32), createdAt: now, lastVerifiedAt: now });
 
-	expect(await adapter.findSessionWithUserById("s1")).toMatchObject({ session: { id: "s1", userId: "u1" }, user: { id: "u1" } });
-	expect(await adapter.deleteSessionById("s1")).toBe(true);
+	const joins = [{ as: "$user", table: "users", column: "userId", references: "id", columns: ["id"] }];
+	const found: object[] = await adapter.tables.sessions.find({ columns: ["id", "userId"], joins });
+	expect(found).toEqual([{ id: "s1", userId: "u1", $user: { id: "u1" } }]);
 	await client.close();
 });

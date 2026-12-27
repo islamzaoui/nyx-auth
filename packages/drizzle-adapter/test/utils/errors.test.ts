@@ -16,7 +16,9 @@ describe("toAdapterError", () => {
 		["postgres", { code: "57014" }, "DATABASE_ERROR"],
 		["mysql", { code: "ER_DUP_ENTRY", errno: 1062 }, "UNIQUE_VIOLATION"],
 		["mysql", { code: "ER_NO_REFERENCED_ROW_2", errno: 1452 }, "FOREIGN_KEY_VIOLATION"],
-		["mysql", { code: "ER_LOCK_DEADLOCK", errno: 1213 }, "DATABASE_ERROR"],
+		["mysql", { code: "ER_LOCK_DEADLOCK", errno: 1213 }, "CONFLICT"],
+		["postgres", { code: "40P01" }, "CONFLICT"],
+		["postgres", { code: "40001" }, "CONFLICT"],
 	] as const)("classifies a %s error with %o as %s", (dialect, fields, code) => {
 		const cause = driverError(fields);
 		const error = toAdapterError(dialect, "insertUser", cause);

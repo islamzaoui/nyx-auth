@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 
-import type { Adapter, Attributes } from "@nyx-auth/core";
+import type { AdapterTable, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 import * as mysql from "drizzle-orm/mysql-core";
 import * as pg from "drizzle-orm/pg-core";
 import * as sqlite from "drizzle-orm/sqlite-core";
@@ -11,10 +11,14 @@ import { sqliteAdapter } from "../src/sqlite";
 
 // These are checked by `bun check`: the functions taking a `db` are never called.
 
-type ExpectedAdapter = Adapter<
-	Attributes<{ ipAddress: string; userAgent: string | null }, { ipAddress: string; userAgent?: string | null | undefined }>,
-	Attributes<{ email: string; createdAt: Date }, { email: string; createdAt?: Date | undefined }>
->;
+/** The attributes of each table, read from its methods as `Nyx` does. */
+type AttributesOf<Table, Columns> = Table extends { insert(row: infer Insert): Promise<infer Select> }
+	? { select: Without<Select, keyof Columns>; insert: Without<Insert, keyof Columns> }
+	: never;
+type Without<Row, Columns> = { [Key in keyof Row as Exclude<Key, Columns>]: Row[Key] };
+
+type ExpectedSessions = Attributes<{ ipAddress: string; userAgent: string | null }, { ipAddress: string; userAgent?: string | null | undefined }>;
+type ExpectedUsers = Attributes<{ email: string; createdAt: Date }, { email: string; createdAt?: Date | undefined }>;
 
 const sqliteUsers = sqlite.sqliteTable("users", (t) => ({
 	id: t.text().primaryKey(),
@@ -68,21 +72,45 @@ describe("adapter types", () => {
 	test("infers the attributes of SQLite tables", () => {
 		(db: sqlite.SQLiteAsyncDatabase<any, any, any>) => {
 			const adapter = sqliteAdapter({ db, tables: { sessions: sqliteSessions, users: sqliteUsers } });
-			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.sessions, SessionColumns>>().toEqualTypeOf<ExpectedSessions>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.users, UserColumns>>().toEqualTypeOf<ExpectedUsers>();
 		};
 	});
 
 	test("infers the attributes of PostgreSQL tables", () => {
 		(db: pg.PgAsyncDatabase<any, any>) => {
 			const adapter = postgresAdapter({ db, tables: { sessions: pgSessions, users: pgUsers } });
-			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.sessions, SessionColumns>>().toEqualTypeOf<ExpectedSessions>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.users, UserColumns>>().toEqualTypeOf<ExpectedUsers>();
 		};
 	});
 
 	test("infers the attributes of MySQL tables", () => {
 		(db: mysql.MySqlAsyncDatabase<any, any>) => {
 			const adapter = mysqlAdapter({ db, tables: { sessions: mysqlSessions, users: mysqlUsers } });
-			expectTypeOf(adapter).toEqualTypeOf<ExpectedAdapter>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.sessions, SessionColumns>>().toEqualTypeOf<ExpectedSessions>();
+			expectTypeOf<AttributesOf<typeof adapter.tables.users, UserColumns>>().toEqualTypeOf<ExpectedUsers>();
+		};
+	});
+
+	test("infers any other table under its name", () => {
+		type Accounts = Attributes<{ provider: "google"; label: string | null }, { provider: "google"; label?: string | null | undefined }>;
+		const sqliteAccounts = sqlite.sqliteTable("accounts", (t) => ({ provider: t.text({ enum: ["google"] }).notNull(), label: t.text() }));
+		const pgAccounts = pg.pgTable("accounts", (t) => ({ provider: t.text({ enum: ["google"] }).notNull(), label: t.text() }));
+		const mysqlAccounts = mysql.mysqlTable("accounts", (t) => ({ provider: t.text({ enum: ["google"] }).notNull(), label: t.text() }));
+
+		(sqliteDb: sqlite.SQLiteAsyncDatabase<any, any, any>, pgDb: pg.PgAsyncDatabase<any, any>, mysqlDb: mysql.MySqlAsyncDatabase<any, any>) => {
+			const adapters = [
+				sqliteAdapter({ db: sqliteDb, tables: { sessions: sqliteSessions, users: sqliteUsers, accounts: sqliteAccounts } }),
+				postgresAdapter({ db: pgDb, tables: { sessions: pgSessions, users: pgUsers, accounts: pgAccounts } }),
+				mysqlAdapter({ db: mysqlDb, tables: { sessions: mysqlSessions, users: mysqlUsers, accounts: mysqlAccounts } }),
+			] as const;
+			expectTypeOf(adapters[0].tables.accounts).toEqualTypeOf<AdapterTable<Accounts>>();
+			expectTypeOf(adapters[1].tables.accounts).toEqualTypeOf<AdapterTable<Accounts>>();
+			expectTypeOf(adapters[2].tables.accounts).toEqualTypeOf<AdapterTable<Accounts>>();
+
+			// @ts-expect-error -- a table of another database
+			sqliteAdapter({ db: sqliteDb, tables: { sessions: sqliteSessions, users: sqliteUsers, accounts: pgAccounts } });
 		};
 	});
 
@@ -124,5 +152,10 @@ describe("adapter types", () => {
 
 		// @ts-expect-error -- the db is never reached
 		expect(() => sqliteAdapter({ db: undefined, tables: { sessions, users: sqliteUsers } })).toThrow("must be different tables");
+		// Under another name, a plugin could write to the users table
+		// @ts-expect-error -- the db is never reached
+		expect(() => sqliteAdapter({ db: undefined, tables: { sessions: sqliteSessions, users: sqliteUsers, people: sqliteUsers } })).toThrow(
+			"users and people must be different tables"
+		);
 	});
 });

@@ -1,25 +1,34 @@
-import type { Adapter, Attributes } from "@nyx-auth/core";
+import type { Adapter, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 import type { Table } from "drizzle-orm";
 import { getTableName, getTableUniqueName } from "drizzle-orm";
-import type { SessionColumns, UserColumns } from "./rows";
 
-type InferableTable = { $inferSelect: object; $inferInsert: object };
+type InferableTable<Select extends object = object> = { $inferSelect: Select; $inferInsert: object };
 
-/** The attributes of a table: every column except the base ones managed by nyx-auth. */
-type TableAttributes<T extends InferableTable, BaseColumns> = Attributes<
-	{ [K in keyof T["$inferSelect"] as Exclude<K, keyof BaseColumns>]: T["$inferSelect"][K] },
-	{ [K in keyof T["$inferInsert"] as Exclude<K, keyof BaseColumns>]: T["$inferInsert"][K] }
->;
+type InferableTables = { sessions: InferableTable<SessionColumns>; users: InferableTable<UserColumns> };
 
-/** The {@link Adapter} for a pair of tables, typed to their attributes. */
-export type TablesAdapter<S extends InferableTable, U extends InferableTable> = Adapter<
-	TableAttributes<S, SessionColumns>,
-	TableAttributes<U, UserColumns>
->;
+/** The rows of a table, as a single object type. */
+type RowsOf<Table> = Table extends InferableTable
+	? Attributes<
+			{ [Key in keyof Table["$inferSelect"]]: Table["$inferSelect"][Key] },
+			{ [Key in keyof Table["$inferInsert"]]: Table["$inferInsert"][Key] }
+		>
+	: never;
+
+/** The {@link Adapter} for a set of tables, typed to their rows. */
+export type TablesAdapter<Tables extends InferableTables> = Adapter<{
+	[Name in keyof Tables]: Name extends "sessions"
+		? Attributes<Tables["sessions"]["$inferSelect"], Tables["sessions"]["$inferInsert"]>
+		: Name extends "users"
+			? Attributes<Tables["users"]["$inferSelect"], Tables["users"]["$inferInsert"]>
+			: RowsOf<Tables[Name]>;
+}>;
 
 // Compared with their schemas, since same-named tables in different schemas can be joined.
-export function assertDistinctTables(tables: { sessions: Table; users: Table }): void {
-	if (getTableUniqueName(tables.sessions) === getTableUniqueName(tables.users)) {
-		throw new Error(`drizzle-adapter: sessions and users must be different tables, both are "${getTableName(tables.sessions)}"`);
+export function assertDistinctTables(tables: Record<string, Table>): void {
+	const names = new Map<string, string>();
+	for (const [name, table] of Object.entries(tables)) {
+		const other = names.get(getTableUniqueName(table));
+		if (other) throw new Error(`drizzle-adapter: ${other} and ${name} must be different tables, both are "${getTableName(table)}"`);
+		names.set(getTableUniqueName(table), name);
 	}
 }

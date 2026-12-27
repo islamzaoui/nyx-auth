@@ -10,12 +10,13 @@
  * ```
  */
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
-import type { SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
-import { createSQLiteAdapter } from "./drivers/sqlite";
+import type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable } from "./drivers/sqlite";
+import { createSQLiteDriver } from "./drivers/sqlite";
+import { createAdapter } from "./utils/adapter";
 import type { TablesAdapter } from "./utils/tables";
 import { assertDistinctTables } from "./utils/tables";
 
-export type { SQLiteSessionTable, SQLiteUserTable };
+export type { SQLitePluginTable, SQLiteSessionTable, SQLiteUserTable };
 
 /**
  * Creates a SQLite adapter.
@@ -46,14 +47,15 @@ export type { SQLiteSessionTable, SQLiteUserTable };
  * });
  * ```
  *
- * @param config - The database instance and session/user tables.
+ * @param config - The database instance and the tables: `sessions`, `users`, and
+ * any others your plugins need, under names of your choice.
  * @returns An adapter typed to the tables' attributes.
- * @throws {Error} If both are the same table.
+ * @throws {Error} If two of them are the same table.
  */
-export function sqliteAdapter<S extends SQLiteSessionTable, U extends SQLiteUserTable>(config: {
+export function sqliteAdapter<Tables extends { sessions: SQLiteSessionTable; users: SQLiteUserTable } & Record<string, SQLitePluginTable>>(config: {
 	db: SQLiteAsyncDatabase<any, any, any>;
-	tables: { sessions: S; users: U };
-}): TablesAdapter<S, U> {
+	tables: Tables;
+}): TablesAdapter<Tables> {
 	assertDistinctTables(config.tables);
-	return createSQLiteAdapter(config.db, config.tables.sessions, config.tables.users);
+	return createAdapter(createSQLiteDriver(config.db), config.tables);
 }

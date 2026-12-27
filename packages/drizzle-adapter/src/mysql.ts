@@ -10,12 +10,13 @@
  * ```
  */
 import type { MySqlAsyncDatabase } from "drizzle-orm/mysql-core";
-import type { MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
-import { createMySQLAdapter } from "./drivers/mysql";
+import type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable } from "./drivers/mysql";
+import { createMySQLDriver } from "./drivers/mysql";
+import { createAdapter } from "./utils/adapter";
 import type { TablesAdapter } from "./utils/tables";
 import { assertDistinctTables } from "./utils/tables";
 
-export type { MySQLSessionTable, MySQLUserTable };
+export type { MySQLPluginTable, MySQLSessionTable, MySQLUserTable };
 
 /**
  * Creates an MySQL adapter.
@@ -46,14 +47,15 @@ export type { MySQLSessionTable, MySQLUserTable };
  * });
  * ```
  *
- * @param config - The database instance and session/user tables.
+ * @param config - The database instance and the tables: `sessions`, `users`, and
+ * any others your plugins need, under names of your choice.
  * @returns An adapter typed to the tables' attributes.
- * @throws {Error} If both are the same table.
+ * @throws {Error} If two of them are the same table.
  */
-export function mysqlAdapter<S extends MySQLSessionTable, U extends MySQLUserTable>(config: {
+export function mysqlAdapter<Tables extends { sessions: MySQLSessionTable; users: MySQLUserTable } & Record<string, MySQLPluginTable>>(config: {
 	db: MySqlAsyncDatabase<any, any>;
-	tables: { sessions: S; users: U };
-}): TablesAdapter<S, U> {
+	tables: Tables;
+}): TablesAdapter<Tables> {
 	assertDistinctTables(config.tables);
-	return createMySQLAdapter(config.db, config.tables.sessions, config.tables.users);
+	return createAdapter(createMySQLDriver(config.db), config.tables);
 }
