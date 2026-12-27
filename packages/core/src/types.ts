@@ -42,6 +42,40 @@ export type NyxSession<SessionAttrs extends object = object, UserAttrs extends o
 		user: NyxUser<UserAttrs>;
 	};
 
+/**
+ * What a value becomes after `JSON.stringify` and `JSON.parse`, e.g. a `Date`
+ * becomes a `string`. Properties JSON can't hold, such as functions, are dropped.
+ */
+export type Jsonify<T> = unknown extends T
+	? T
+	: T extends { toJSON(key?: string): infer Json }
+		? Json
+		: T extends string | number | boolean | null
+			? T
+			: T extends bigint | symbol | undefined | ((...args: never[]) => unknown)
+				? never
+				: T extends readonly unknown[]
+					? { [Index in keyof T]: Jsonify<T[Index]> }
+					: JsonifyObject<T>;
+
+type JsonifyObject<T> = {
+	[Key in keyof T as Key extends string | number ? ([Jsonify<T[Key]>] extends [never] ? never : Key) : never]: Jsonify<T[Key]>;
+};
+
+/**
+ * A session read from an access token: a {@link NyxSession} whose mapped
+ * attributes went through JSON. `createdAt` and `lastVerifiedAt` are still dates.
+ *
+ * Usually derived with {@link InferAccessTokenSession} rather than written by hand.
+ *
+ * @typeParam SessionAttrs - The mapped session attributes.
+ * @typeParam UserAttrs - The mapped user attributes.
+ */
+export type AccessTokenSession<SessionAttrs extends object = object, UserAttrs extends object = object> = NyxSession<
+	JsonifyObject<SessionAttrs>,
+	JsonifyObject<UserAttrs>
+>;
+
 // `object &` keeps these from being weak types, which would reject every
 // mapper that returns none of the listed keys.
 type WithoutKeys<Keys extends PropertyKey> = object & { readonly [Key in Keys]?: never };
@@ -61,6 +95,17 @@ export type MappedUserAttributes = WithoutKeys<keyof NyxUser>;
  */
 export type InferSession<N extends { session: { validateToken(token: string): Promise<object | null> } }> = NonNullable<
 	Awaited<ReturnType<N["session"]["validateToken"]>>
+>;
+
+/**
+ * The {@link AccessTokenSession} type of a `Nyx` instance.
+ *
+ * ```ts
+ * export type AccessSession = InferAccessTokenSession<typeof nyx>;
+ * ```
+ */
+export type InferAccessTokenSession<N extends { session: { verifyAccessToken(token: string): Promise<object | null> } }> = NonNullable<
+	Awaited<ReturnType<N["session"]["verifyAccessToken"]>>
 >;
 
 /**

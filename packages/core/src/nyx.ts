@@ -1,5 +1,6 @@
 import type { Adapter } from "./adapter/adapter";
 import { createSafeLogger, type Logger } from "./logger";
+import { type AccessTokenOptions, AccessTokens } from "./session/access-token";
 import { SessionAPI } from "./session/session-api";
 import { TimeSpan } from "./time-span";
 import type { AdapterSessionAttributes, AdapterUserAttributes, MappedSessionAttributes, MappedUserAttributes } from "./types";
@@ -48,6 +49,13 @@ export interface NyxOptions<A extends Adapter, SessionAttrs extends MappedSessio
 		 * @defaultValue {@link TimeSpan} of 1 hour (`new TimeSpan(1, "h")`)
 		 */
 		activityCheckInterval?: TimeSpan;
+		/**
+		 * Enables access tokens: short-lived JWTs holding the session, verified
+		 * without the database. The session token then acts as the refresh token.
+		 *
+		 * @defaultValue `undefined`, access tokens are disabled
+		 */
+		accessToken?: AccessTokenOptions;
 		/**
 		 * Maps the session attributes stored in the database to the attributes
 		 * exposed to the application.
@@ -118,7 +126,8 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 	 * Creates a new nyx-auth instance.
 	 *
 	 * @param options - Configuration for the instance, see {@link NyxOptions}.
-	 * @throws {Error} If a `session` time span is less than or equal to zero, if `activityCheckInterval` is greater than or equal to `inactivityTimeout`, or if `inactivityTimeout` is greater than or equal to `absoluteTimeout`.
+	 * @throws {Error} If a `session` time span is less than or equal to zero, if `activityCheckInterval` is greater than or equal to `inactivityTimeout`, if `inactivityTimeout` is greater than or equal to `absoluteTimeout`, or if `accessToken.expiresIn` is under a second or not less than both timeouts.
+	 * @throws {NyxError} With the code `JWT_ERROR` if `accessToken.key` is unsuitable, with a `JWTError` as the `cause`.
 	 */
 	constructor(options: NyxOptions<A, SessionAttrs, UserAttrs>) {
 		const { absoluteTimeout } = options.session;
@@ -141,6 +150,20 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 			throw new Error("Nyx: session.inactivityTimeout must be less than session.absoluteTimeout");
 		}
 
+		const { accessToken } = options.session;
+		const accessTokenExpiresIn = accessToken?.expiresIn ?? new TimeSpan(5, "m");
+		if (accessToken) {
+			// JWT dates are in whole seconds
+			if (accessTokenExpiresIn.seconds() < 1) {
+				throw new Error("Nyx: session.accessToken.expiresIn must be at least one second");
+			}
+			for (const [name, timeout] of Object.entries({ inactivityTimeout, absoluteTimeout })) {
+				if (timeout && accessTokenExpiresIn.milliseconds() >= timeout.milliseconds()) {
+					throw new Error(`Nyx: session.accessToken.expiresIn must be less than session.${name}`);
+				}
+			}
+		}
+
 		const createId = options.user.createId ?? (() => crypto.randomUUID());
 
 		this.session = new SessionAPI(
@@ -149,7 +172,8 @@ export class Nyx<A extends Adapter, SessionAttrs extends MappedSessionAttributes
 			activityCheckInterval,
 			options.session.mapSessionAttributes,
 			options.user.mapUserAttributes,
-			createSafeLogger(options.logger)
+			createSafeLogger(options.logger),
+			accessToken && new AccessTokens({ ...accessToken, expiresIn: accessTokenExpiresIn })
 		);
 		this.user = new UserAPI(options.adapter, createId, options.user.mapUserAttributes);
 	}

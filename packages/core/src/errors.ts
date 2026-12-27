@@ -11,18 +11,32 @@ import { AdapterError } from "./adapter/error";
  *   depend on it.
  * - `FIELD_NOT_UNIQUE`: `findUnique` was called with a field that is not unique,
  *   which is a mistake in the code. The `cause` names the field.
+ * - `ACCESS_TOKENS_DISABLED`: an access token method was called without
+ *   configuring `session.accessToken`, which is a mistake in the code.
+ * - `JWT_ERROR`: a JWT was rejected, or the key to sign and verify them is
+ *   unsuitable. The `cause` is a `JWTError` with the reason.
  * - `ADAPTER_ERROR`: the adapter failed for any other reason, e.g. the
  *   database is unreachable.
  * - `UNEXPECTED_ERROR`: something other than the adapter failed, e.g. an
  *   attribute mapper threw.
  */
-export type NyxErrorCode = "USER_ALREADY_EXISTS" | "USER_NOT_FOUND" | "USER_IN_USE" | "FIELD_NOT_UNIQUE" | "ADAPTER_ERROR" | "UNEXPECTED_ERROR";
+export type NyxErrorCode =
+	| "USER_ALREADY_EXISTS"
+	| "USER_NOT_FOUND"
+	| "USER_IN_USE"
+	| "FIELD_NOT_UNIQUE"
+	| "ACCESS_TOKENS_DISABLED"
+	| "JWT_ERROR"
+	| "ADAPTER_ERROR"
+	| "UNEXPECTED_ERROR";
 
 const MESSAGES: Record<NyxErrorCode, string> = {
 	USER_ALREADY_EXISTS: "A user with the same unique attributes already exists",
 	USER_NOT_FOUND: "The user does not exist",
 	USER_IN_USE: "The user cannot be deleted because other records depend on it",
 	FIELD_NOT_UNIQUE: "Users can only be looked up by a unique field",
+	ACCESS_TOKENS_DISABLED: "Access tokens are not configured, set the session.accessToken option",
+	JWT_ERROR: "The JWT or its key is invalid",
 	ADAPTER_ERROR: "The adapter failed to complete the operation",
 	UNEXPECTED_ERROR: "An unexpected error occurred",
 };

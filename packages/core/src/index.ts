@@ -47,8 +47,11 @@ export type {
 	SessionExpiryCutoffs,
 } from "./adapter/models";
 export { NyxError, type NyxErrorCode } from "./errors";
+export { JWTError } from "./jwt/error";
+export type { JwtKey } from "./jwt/jwt";
 export type { Logger } from "./logger";
 export { Nyx, type NyxOptions } from "./nyx";
+export type { AccessTokenOptions } from "./session/access-token";
 export { TimeSpan } from "./time-span";
-export type { InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";
+export type { AccessTokenSession, InferAccessTokenSession, InferRawUser, InferSession, InferUser, NyxSession, NyxUser } from "./types";
 export type { RawUserAPI } from "./user/raw-user-api";
