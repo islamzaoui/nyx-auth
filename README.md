@@ -15,7 +15,7 @@
 
 ## Examples
 
-**[hono + drizzle](examples/hono-drizzle)** - A simple email/password authentication example using Hono and drizzle.
+**[hono + drizzle](examples/hono-drizzle)** - An email/password authentication example with access and refresh tokens, using Hono and drizzle.
 
 ## Acknowledgements
 

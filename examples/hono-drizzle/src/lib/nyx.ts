@@ -1,12 +1,16 @@
-import type { InferSession } from "@nyx-auth/core";
+import type { InferAccessTokenSession } from "@nyx-auth/core";
 import { Nyx, TimeSpan } from "@nyx-auth/core";
 import { sqliteAdapter } from "@nyx-auth/drizzle-adapter/sqlite";
 
 import { db } from "./db";
 import { sessions, users } from "./db/schema";
 
-/** How long a session, and the cookie holding its token, lasts without activity. */
+/** How long a session, and the cookie holding its refresh token, lasts without activity. */
 export const SESSION_TIMEOUT = new TimeSpan(10, "d");
+
+// New on every start, like the in-memory database. In a real app, load it from an
+// environment variable, so that restarts and other servers accept the same tokens.
+const ACCESS_TOKEN_SECRET = crypto.getRandomValues(new Uint8Array(32));
 
 export const nyx = new Nyx({
 	adapter: sqliteAdapter({ db, tables: { sessions, users } }),
@@ -20,6 +24,7 @@ export const nyx = new Nyx({
 	},
 	session: {
 		inactivityTimeout: SESSION_TIMEOUT,
+		accessToken: { key: { secret: ACCESS_TOKEN_SECRET }, expiresIn: new TimeSpan(5, "m") },
 		mapSessionAttributes: (attributes) => ({
 			ipAddress: attributes.ipAddress,
 			userAgent: attributes.userAgent,
@@ -27,4 +32,5 @@ export const nyx = new Nyx({
 	},
 });
 
-export type Session = InferSession<typeof nyx>;
+/** The session read from an access token, whose mapped dates are strings. */
+export type AccessSession = InferAccessTokenSession<typeof nyx>;

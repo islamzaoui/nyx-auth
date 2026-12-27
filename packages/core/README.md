@@ -186,7 +186,7 @@ Fields set to `undefined` are ignored. Pass `null` to clear a column. The same a
 
 ## Access and refresh tokens
 
-By default, every request validates the session token against the database. If that is too slow, or if other services need to authenticate your users, enable access tokens:
+By default, every request validates the session token against the database. If your database is far away or under load, or if other services need to authenticate your users, enable access tokens:
 
 | Token         | What it is                   | Lifetime                                 | Verified with                                 |
 | ------------- | ---------------------------- | ---------------------------------------- | --------------------------------------------- |
@@ -225,6 +225,7 @@ refreshed.session;
 
 This needs no changes to your tables or adapter. Before enabling it, know that:
 
+- **They aren't always faster.** Verifying a JWT takes around 0.1 ms, which is more than validating a session token against a local database such as SQLite. They save time once the database is across a network.
 - **Access tokens can't be revoked.** Signing out, deleting a user or changing a role only takes effect once the token expires. Use `validateToken` for sensitive actions.
 - **Access tokens are readable.** They are signed, not encrypted, so their holder sees everything your mappers return.
 - **Mapped attributes go through JSON.** A mapped `Date` comes back as a `string`, which the types reflect. `createdAt` and `lastVerifiedAt` stay dates.

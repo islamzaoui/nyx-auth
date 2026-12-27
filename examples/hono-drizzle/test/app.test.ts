@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 
 import { NyxError } from "@nyx-auth/core";
 import { eq } from "drizzle-orm";
@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import {
 	ANY_STRING,
 	authBody,
+	bearer,
 	DAY_MS,
 	db,
 	expectCookieCleared,
@@ -14,10 +15,12 @@ import {
 	INTERNAL_ERROR,
 	nyx,
 	PASSWORD,
+	postRefresh,
 	postSignIn,
 	postSignOut,
 	postSignUp,
-	sessionCookie,
+	refreshCookie,
+	sessionBody,
 	sessions,
 	setCookieHeader,
 	signUp,
@@ -29,6 +32,7 @@ import {
 
 afterEach(() => {
 	mock.restore();
+	setSystemTime();
 });
 
 describe("POST /auth/sign-up", () => {
@@ -57,9 +61,9 @@ describe("POST /auth/sign-up", () => {
 		expect(header).toContain("HttpOnly");
 		expect(header).toContain("Secure");
 		expect(header).toContain("SameSite=Lax");
-		expect(header).toContain("Path=/");
+		expect(header).toContain("Path=/auth");
 		expect(header).toContain(`Max-Age=${(10 * DAY_MS) / 1000}`);
-		expect((await getSession(sessionCookie(res))).status).toBe(200);
+		expect((await postRefresh(refreshCookie(res))).status).toBe(200);
 	});
 
 	test("rejects an email that is already taken", async () => {
@@ -142,7 +146,7 @@ describe("POST /auth/sign-in", () => {
 
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual(authBody(email, userId));
-		expect(sessionCookie(res)).not.toBe(cookie);
+		expect(refreshCookie(res)).not.toBe(cookie);
 		expect(userSessions(userId)).toHaveLength(2);
 	});
 
@@ -204,9 +208,43 @@ describe("POST /auth/sign-in", () => {
 describe("GET /auth/session", () => {
 	const UNAUTHORIZED = { code: "UNAUTHORIZED", message: "Authentication required" };
 
-	test("returns the current session with its user", async () => {
+	test("returns the session in the access token, without the database", async () => {
+		const { email, userId, authorization } = await signUp();
+		const validateToken = spyOn(nyx.session, "validateToken");
+		const res = await getSession(authorization);
+
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual(sessionBody(email, userId));
+		expect(validateToken).not.toHaveBeenCalled();
+	});
+
+	test("rejects a missing or invalid access token", async () => {
+		const { cookie, authorization } = await signUp();
+		const refreshToken = cookie.split("=")[1];
+
+		for (const invalid of [undefined, "Bearer", "Bearer invalid", `Bearer ${refreshToken}`, authorization.replace("Bearer", "Basic")]) {
+			const res = await getSession(invalid);
+			expect(res.status).toBe(401);
+			expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
+			expect(await res.json()).toEqual(UNAUTHORIZED);
+		}
+	});
+
+	test("rejects an expired access token until it is refreshed", async () => {
+		const { cookie, authorization } = await signUp();
+		setSystemTime(Date.now() + 5 * 60 * 1000);
+
+		expect((await getSession(authorization)).status).toBe(401);
+		expect((await getSession(await bearer(await postRefresh(cookie)))).status).toBe(200);
+	});
+});
+
+describe("POST /auth/refresh", () => {
+	const INVALID_REFRESH_TOKEN = { code: "INVALID_REFRESH_TOKEN", message: "Sign in again" };
+
+	test("returns an access token and the session", async () => {
 		const { email, userId, cookie } = await signUp();
-		const res = await getSession(cookie);
+		const res = await postRefresh(cookie);
 
 		expect(res.status).toBe(200);
 		expect(await res.json()).toEqual(authBody(email, userId));
@@ -214,35 +252,35 @@ describe("GET /auth/session", () => {
 
 	test("renews the cookie", async () => {
 		const { cookie } = await signUp();
-		const res = await getSession(cookie);
+		const res = await postRefresh(cookie);
 
-		expect(sessionCookie(res)).toBe(cookie);
+		expect(refreshCookie(res)).toBe(cookie);
 		expect(setCookieHeader(res)).toContain(`Max-Age=${(10 * DAY_MS) / 1000}`);
 	});
 
 	test("rejects a request without a cookie", async () => {
-		const res = await getSession();
+		const res = await postRefresh();
 
 		expect(res.status).toBe(401);
-		expect(await res.json()).toEqual(UNAUTHORIZED);
+		expect(await res.json()).toEqual(INVALID_REFRESH_TOKEN);
 	});
 
 	test("rejects a malformed token and clears the cookie", async () => {
-		const res = await getSession("session=invalid-token");
+		const res = await postRefresh("refresh_token=invalid-token");
 
 		expect(res.status).toBe(401);
-		expect(await res.json()).toEqual(UNAUTHORIZED);
+		expect(await res.json()).toEqual(INVALID_REFRESH_TOKEN);
 		expectCookieCleared(res);
 	});
 
 	test("rejects a session id paired with another session's secret", async () => {
 		const [first, second] = await Promise.all([signUp(), signUp()]);
-		const res = await getSession(`${first.cookie.split(".")[0]}.${second.cookie.split(".")[1]}`);
+		const res = await postRefresh(`${first.cookie.split(".")[0]}.${second.cookie.split(".")[1]}`);
 
 		expect(res.status).toBe(401);
 		expectCookieCleared(res);
 		// The real holder stays signed in
-		expect((await getSession(first.cookie)).status).toBe(200);
+		expect((await postRefresh(first.cookie)).status).toBe(200);
 	});
 
 	test("rejects and deletes an expired session", async () => {
@@ -251,18 +289,18 @@ describe("GET /auth/session", () => {
 			.set({ lastVerifiedAt: new Date(Date.now() - 11 * DAY_MS) })
 			.where(eq(sessions.userId, userId))
 			.run();
-		const res = await getSession(cookie);
+		const res = await postRefresh(cookie);
 
 		expect(res.status).toBe(401);
 		expectCookieCleared(res);
 		expect(userSessions(userId)).toHaveLength(0);
 	});
 
-	test("returns 500 and keeps the cookie when validation fails", async () => {
+	test("returns 500 and keeps the cookie when refreshing fails", async () => {
 		const { cookie } = await signUp();
 		const consoleError = silenceConsoleError();
-		spyOn(nyx.session, "validateToken").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
-		const res = await getSession(cookie);
+		spyOn(nyx.session, "refresh").mockRejectedValue(new NyxError({ code: "ADAPTER_ERROR" }));
+		const res = await postRefresh(cookie);
 
 		expect(res.status).toBe(500);
 		expect(await res.json()).toEqual(INTERNAL_ERROR);
@@ -279,16 +317,25 @@ describe("POST /auth/sign-out", () => {
 		expect(res.status).toBe(204);
 		expectCookieCleared(res);
 		expect(userSessions(userId)).toHaveLength(0);
-		expect((await getSession(cookie)).status).toBe(401);
+		expect((await postRefresh(cookie)).status).toBe(401);
+	});
+
+	test("leaves access tokens valid until they expire", async () => {
+		const { cookie, authorization } = await signUp();
+		await postSignOut(cookie);
+
+		expect((await getSession(authorization)).status).toBe(200);
+		setSystemTime(Date.now() + 5 * 60 * 1000);
+		expect((await getSession(authorization)).status).toBe(401);
 	});
 
 	test("leaves the user's other sessions signed in", async () => {
 		const { email, cookie } = await signUp();
-		const other = sessionCookie(await postSignIn({ email, password: PASSWORD }));
+		const other = refreshCookie(await postSignIn({ email, password: PASSWORD }));
 		await postSignOut(cookie);
 
-		expect((await getSession(cookie)).status).toBe(401);
-		expect((await getSession(other)).status).toBe(200);
+		expect((await postRefresh(cookie)).status).toBe(401);
+		expect((await postRefresh(other)).status).toBe(200);
 	});
 
 	test("succeeds when already signed out", async () => {
@@ -316,7 +363,7 @@ describe("CSRF protection", () => {
 		const res = await postSignOut(cookie, secFetchSite);
 
 		expect(res.status).toBe(403);
-		expect((await getSession(cookie)).status).toBe(200);
+		expect((await postRefresh(cookie)).status).toBe(200);
 	});
 });
 

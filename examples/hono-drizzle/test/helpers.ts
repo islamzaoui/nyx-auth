@@ -41,6 +41,10 @@ function withHeaders(cookie?: string, secFetchSite: string | null = "same-origin
 	return { headers: { "user-agent": USER_AGENT, ...(cookie && { cookie }), ...(secFetchSite && { "sec-fetch-site": secFetchSite }) } };
 }
 
+export function postRefresh(cookie?: string, secFetchSite?: string | null): Promise<TestResponse> {
+	return client.auth.refresh.$post({}, withHeaders(cookie, secFetchSite));
+}
+
 export function postSignUp(json: { email: string; password: string; confirmPassword: string }): Promise<TestResponse> {
 	return client.auth["sign-up"].$post({ json }, withHeaders());
 }
@@ -53,8 +57,8 @@ export function postSignOut(cookie?: string, secFetchSite?: string | null): Prom
 	return client.auth["sign-out"].$post({}, withHeaders(cookie, secFetchSite));
 }
 
-export function getSession(cookie?: string): Promise<TestResponse> {
-	return client.auth.session.$get({}, withHeaders(cookie));
+export function getSession(authorization?: string): Promise<TestResponse> {
+	return client.auth.session.$get({}, { headers: { ...(authorization && { authorization }) } });
 }
 
 export function uniqueEmail() {
@@ -62,21 +66,28 @@ export function uniqueEmail() {
 }
 
 export function setCookieHeader(res: TestResponse) {
-	return res.headers.getSetCookie().find((header) => header.startsWith("session="));
+	return res.headers.getSetCookie().find((header) => header.startsWith("refresh_token="));
 }
 
 /** The `name=value` pair a browser would send back. */
-export function sessionCookie(res: TestResponse) {
+export function refreshCookie(res: TestResponse) {
 	const pair = setCookieHeader(res)?.split(";")[0];
-	if (!pair || pair === "session=") throw new Error("Expected a session cookie to be set");
+	if (!pair || pair === "refresh_token=") throw new Error("Expected a refresh cookie to be set");
 	return pair;
 }
 
 export function expectCookieCleared(res: TestResponse) {
 	const header = setCookieHeader(res);
-	expect(header).toStartWith("session=;");
+	expect(header).toStartWith("refresh_token=;");
 	expect(header).toContain("Max-Age=0");
-	expect(header).toContain("Path=/");
+	expect(header).toContain("Path=/auth");
+}
+
+/** The `Authorization` header for the access token in a response body. */
+export async function bearer(res: TestResponse) {
+	const body = await res.json();
+	if (typeof body !== "object" || body === null || !("accessToken" in body)) throw new Error("Expected an access token");
+	return `Bearer ${body.accessToken}`;
 }
 
 export function findUser(email: string) {
@@ -89,15 +100,15 @@ export async function signUp() {
 	expect(res.status).toBe(201);
 	const user = findUser(email);
 	if (!user) throw new Error("Expected the user to be stored");
-	return { email, userId: user.id, cookie: sessionCookie(res) };
+	return { email, userId: user.id, cookie: refreshCookie(res), authorization: await bearer(res) };
 }
 
 export function userSessions(userId: string) {
 	return db.select().from(sessions).where(eq(sessions.userId, userId)).all();
 }
 
-/** The exact response body, so a leaked column such as `passwordHash` fails the test. */
-export function authBody(email: string, userId: string) {
+/** The exact session body, so a leaked column such as `passwordHash` fails the test. */
+export function sessionBody(email: string, userId: string) {
 	return {
 		session: {
 			id: ANY_STRING,
@@ -108,6 +119,11 @@ export function authBody(email: string, userId: string) {
 			user: { id: userId, email, createdAt: ANY_STRING, updatedAt: ANY_STRING },
 		},
 	};
+}
+
+/** The exact body of the responses that give an access token. */
+export function authBody(email: string, userId: string) {
+	return { accessToken: ANY_STRING, ...sessionBody(email, userId) };
 }
 
 export function silenceConsoleError() {
