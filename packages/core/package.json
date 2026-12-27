@@ -30,6 +30,12 @@
 				"default": "./dist/index.js"
 			}
 		},
+		"./plugins": {
+			"import": {
+				"types": "./dist/plugins/index.d.ts",
+				"default": "./dist/plugins/index.js"
+			}
+		},
 		"./package.json": "./package.json"
 	},
 	"scripts": {
