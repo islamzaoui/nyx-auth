@@ -22,11 +22,14 @@ Type-safe session and user management for TypeScript, on top of your own databas
 - [Sessions](#sessions)
 - [Access and refresh tokens](#access-and-refresh-tokens)
 - [Users](#users)
+- [Transactions](#transactions)
+- [Plugins](#plugins)
 - [Error handling](#error-handling)
 - [Logging](#logging)
 - [Security](#security)
 - [API reference](#api-reference)
 - [Custom adapters](#custom-adapters)
+- [Custom plugins](#custom-plugins)
 
 ## Installation
 
@@ -73,7 +76,7 @@ export type Session = InferSession<typeof nyx>;
 export type User = InferUser<typeof nyx>;
 ```
 
-Then use it in your routes. Password hashing and cookies are up to you:
+Then use it in your routes. Cookies are up to you, and so is password hashing unless you use the [password plugin](#plugins):
 
 ```ts
 // Sign up
@@ -263,6 +266,20 @@ await nyx.user.delete(user.id); // deletes their sessions too
 
 Values are compared by your database's rules, which are case-sensitive in SQLite and PostgreSQL, but not in MySQL by default. Normalize them the same way before storing and looking them up, e.g. by lowercasing emails.
 
+You can do that when validating your input, e.g. with Zod, or let nyx-auth do it everywhere with the optional `normalize`:
+
+```ts
+const nyx = new Nyx({
+	user: {
+		normalize: { email: (email) => email.trim().toLowerCase() },
+		// ...
+	},
+	// ...
+});
+```
+
+It applies to `create`, `updateAttributes`, `findUnique`, `raw.findUnique` and plugins, and skips `null`. Before adding it to an existing app, update the stored values to match, or those users won't be found. Rate limits keyed by what the user typed need the same normalization.
+
 ### Reading sensitive attributes
 
 `nyx.user.raw` skips `mapUserAttributes` and returns every stored attribute. Use it on the server when you need one, such as the password hash when signing in:
@@ -273,6 +290,51 @@ user?.passwordHash;
 ```
 
 Never send a raw user to a client.
+
+## Transactions
+
+`nyx.transaction` saves everything done with `tx`, or nothing if the callback throws. `tx` has the same `user`, `session` and `auth` as `nyx`:
+
+```ts
+const { token } = await nyx.transaction(async (tx) => {
+	const user = await tx.user.create({ email, passwordHash });
+	return tx.session.create(user.id, { ipAddress, userAgent });
+});
+```
+
+- **Only use `tx` in the callback.** `nyx` isn't part of the transaction, and may have to wait for it forever if the database has a single connection.
+- **The callback can run more than once,** as it starts over if concurrent changes got in the way. Do anything that can't be repeated, such as sending an email, after the transaction.
+
+This works with every database. Those without transactions have weaker guarantees, see [the adapter's README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/drizzle-adapter#transactions).
+
+## Plugins
+
+Plugins add APIs under `nyx.auth`, such as ways to sign in. Their types are inferred, and a plugin whose columns are missing from your tables is a type error.
+
+They are exported from `@nyx-auth/core/plugins`, and bundlers only include the ones you import:
+
+| Plugin                                                                                                      | Adds                                                               |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [`password`](https://github.com/islamzaoui/nyx-auth/blob/main/packages/core/src/plugins/password/README.md) | Sign-in with a password and an email, username or other identifier |
+
+```ts
+import { password } from "@nyx-auth/core/plugins";
+
+const nyx = new Nyx({
+	plugins: [password({ identifiers: ["email"], hashField: "passwordHash" })],
+	// ...
+});
+
+const verified = await nyx.auth.password.verify("email", email, input);
+if (!verified) {
+	return; // invalid credentials
+}
+const { token } = await nyx.session.create(verified.userId, { ipAddress, userAgent });
+```
+
+Plugins never create users or sessions. They tell you who the user is, so you can check anything else, such as a second factor, before creating the session.
+
+To write your own, see [Custom plugins](#custom-plugins).
 
 ## Error handling
 
@@ -299,6 +361,7 @@ try {
 | `FIELD_NOT_UNIQUE`       | `findUnique` was called with a field that is not unique, named in the `cause` |
 | `ACCESS_TOKENS_DISABLED` | An access token method was called without the `session.accessToken` option    |
 | `JWT_ERROR`              | `new Nyx` was given an unsuitable `accessToken.key`, `cause` is a `JWTError`  |
+| `PLUGIN_ERROR`           | A plugin failed, `cause` is a `NyxPluginError` with its `plugin` and `code`   |
 | `ADAPTER_ERROR`          | The adapter failed for any other reason, e.g. the database is unreachable     |
 | `UNEXPECTED_ERROR`       | Something other than the adapter failed, e.g. a mapper threw                  |
 
@@ -347,6 +410,7 @@ A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in th
 | ------------------------------- | ------------------------ | -------------------------------------------- |
 | `adapter`                       | `Adapter`                | (required)                                   |
 | `logger`                        | `Logger`                 | (none)                                       |
+| `plugins`                       | `NyxPlugin[]`            | `[]`                                         |
 | `session.mapSessionAttributes`  | `(attributes) => object` | (required)                                   |
 | `session.inactivityTimeout`     | `TimeSpan`               | 10 days, or none if `absoluteTimeout` is set |
 | `session.absoluteTimeout`       | `TimeSpan`               | (none)                                       |
@@ -357,8 +421,9 @@ A token is `<session id>.<secret>`, with 160 random bits in the id and 260 in th
 | `session.accessToken.audience`  | `string`                 | (none)                                       |
 | `user.mapUserAttributes`        | `(attributes) => object` | (required)                                   |
 | `user.createId`                 | `() => string`           | `crypto.randomUUID()`                        |
+| `user.normalize`                | `{ [attribute]: fn }`    | (none)                                       |
 
-The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set. With `accessToken`, `expiresIn` must be at least one second and less than both timeouts, and a `secret` at least 32 bytes.
+The constructor throws unless every time span is greater than zero and `activityCheckInterval` < `inactivityTimeout` < `absoluteTimeout`, for those that are set. With `accessToken`, `expiresIn` must be at least one second and less than both timeouts, and a `secret` at least 32 bytes. Two plugins with the same id throw a `NyxError` with the code `PLUGIN_ERROR`.
 
 ### `nyx.session`
 
@@ -408,74 +473,280 @@ The constructor throws unless every time span is greater than zero and `activity
 
 ## Custom adapters
 
-Implement the `Adapter` interface to support another database. Type it with the attributes it stores, and `Nyx` infers the rest:
+Implement the `Adapter` interface to support another database. It only has simple operations on tables: nyx-auth builds sessions, users and plugins on top of them, and checks every argument first.
+
+Type it with the rows of your tables, and `Nyx` infers the rest:
 
 ```ts
-import type { Adapter, Attributes } from "@nyx-auth/core";
+import type { Adapter, Attributes, SessionColumns, UserColumns } from "@nyx-auth/core";
 
-type SessionAttributes = Attributes<{ ipAddress: string | null }>;
-type UserAttributes = Attributes<{ email: string; passwordHash: string }>;
+type Tables = {
+	sessions: Attributes<SessionColumns & { ipAddress: string | null }>;
+	users: Attributes<UserColumns & { email: string; passwordHash: string }>;
+};
 
-class MyAdapter implements Adapter<SessionAttributes, UserAttributes> {
-	// ...
-}
+export const adapter: Adapter<Tables> = {
+	tables: { sessions: createTable("sessions"), users: createTable("users") },
+	transaction: (run) => {
+		// ...
+	},
+};
 ```
 
-`Attributes<Select, Insert>` takes a second type when inserting differs from reading, e.g. for columns with defaults.
+`Attributes<Select, Insert>` takes a second type when inserting differs from reading, e.g. for columns with defaults. Add any other table that [plugins](#plugins-with-their-own-tables) need.
 
-| Method                                  | Returns                       |
-| --------------------------------------- | ----------------------------- |
-| `insertSession(session)`                | `DatabaseSession`             |
-| `findSessionWithUserById(sessionId)`    | `{ session, user }` or `null` |
-| `updateSessionbyId(sessionId, session)` | `void`                        |
-| `deleteSessionById(sessionId)`          | `boolean` (deleted?)          |
-| `deleteSessionsByUserId(userId)`        | `boolean` (deleted any?)      |
-| `deleteExpiredSessions(cutoffs)`        | `number` (deleted count)      |
-| `insertUser(user)`                      | `DatabaseUser`                |
-| `findUserById(userId)`                  | `DatabaseUser` or `null`      |
-| `findUserByUnique(field, value)`        | `DatabaseUser` or `null`      |
-| `updateUserbyId(userId, user)`          | `void`                        |
-| `deleteUserById(userId)`                | `void`                        |
+Each table is an `AdapterTable`:
 
-Rows separate the base columns from your attributes:
+| Method                                                    | Returns                                          |
+| --------------------------------------------------------- | ------------------------------------------------ |
+| `describe()`                                              | The names of its `columns`, and its `uniqueKeys` |
+| `find({ where, columns, joins, orderBy, limit, offset })` | The matching rows, with the given columns        |
+| `count(where)`                                            | `number`                                         |
+| `insert(row)`                                             | The stored row                                   |
+| `insertMany(rows)`                                        | `void`                                           |
+| `update(where, values)`                                   | `number` of rows that matched                    |
+| `delete(where)`                                           | `number` of rows deleted                         |
 
-```ts
-interface DatabaseSession<A> {
-	id: string;
-	userId: string;
-	secretHash: Uint8Array;
-	createdAt: Date;
-	lastVerifiedAt: Date;
-	attributes: A;
-}
+The adapter itself can also have:
 
-interface DatabaseUser<A> {
-	id: string;
-	attributes: A;
-}
-```
+- **`transaction(run)`** calls `run` with the same tables, and saves or undoes their changes. Without it, nyx-auth undoes the changes itself, one by one.
+- **`maxParameters`** is how many parameters a statement can have, `999` by default. Larger ones are split.
 
 An adapter must follow these rules:
 
-- **Store ids as given,** and `secretHash` as binary.
-- **Leave omitted fields untouched** when updating.
-- **Return `null` from `findSessionWithUserById` if the user is missing.** Fetch both in a single query, as it runs on every validation.
-- **Delete sessions at or before a cutoff** in `deleteExpiredSessions`. It receives `{ lastVerifiedAt?: Date, createdAt?: Date }`: match either one, and ignore those that are not set.
-- **Reject fields that aren't unique** in `findUserByUnique`. `field` is `id` or the name of an attribute.
+- **Store values as given,** with `secretHash` as binary and dates to the millisecond.
+- **Fetch `joins` in the same query,** as with a `LEFT JOIN`. `validateToken` reads the session and its user this way.
 - **Throw an `AdapterError` on failure,** never return it. nyx-auth translates its `code` into the `NyxError` your app receives.
 
 ```ts
 import { AdapterError } from "@nyx-auth/core";
 
-throw new AdapterError({ operation: "insertUser", code: "UNIQUE_VIOLATION", cause: error });
+throw new AdapterError({ operation: "users.insert", code: "UNIQUE_VIOLATION", cause: error });
 ```
 
-| `AdapterError` code     | Throw it when                                     |
-| ----------------------- | ------------------------------------------------- |
-| `UNIQUE_VIOLATION`      | A unique column already holds the value           |
-| `FOREIGN_KEY_VIOLATION` | A referenced row doesn't exist or is still in use |
-| `FIELD_NOT_UNIQUE`      | The field of a unique lookup isn't unique         |
-| `DATABASE_ERROR`        | Anything else failed (default)                    |
+| `AdapterError` code     | Throw it when                                              |
+| ----------------------- | ---------------------------------------------------------- |
+| `UNIQUE_VIOLATION`      | A unique column already holds the value                    |
+| `FOREIGN_KEY_VIOLATION` | A referenced row doesn't exist or is still in use          |
+| `CONFLICT`              | Concurrent changes got in the way, even after trying again |
+| `DATABASE_ERROR`        | Anything else failed (default)                             |
+
+## Custom plugins
+
+A plugin has an `id`, which is its key in `nyx.auth`, and an `init` function that returns its API. Export a function that returns it, with an explicit `NyxPlugin<Id, API, Requires>` return type, so that apps never have to pass types. Export the types it uses too, or apps that generate declarations get an error:
+
+```ts
+import type { NyxPlugin } from "@nyx-auth/core";
+
+export interface OrganizationAPI {
+	activate(sessionId: string, organizationId: string): Promise<void>;
+}
+
+export function organization(): NyxPlugin<"organization", OrganizationAPI, { session: { organizationId: string | null } }> {
+	return {
+		id: "organization",
+		init: (ctx) => ({
+			async activate(sessionId, organizationId) {
+				await ctx.session.updateAttributes(sessionId, { organizationId });
+			},
+		}),
+	};
+}
+```
+
+```ts
+const nyx = new Nyx({ plugins: [organization()] /* ... */ });
+
+await nyx.auth.organization.activate(session.id, organizationId);
+```
+
+`Requires` lists what the plugin needs: columns of the `user` and `session` tables, and [`tables`](#plugins-with-their-own-tables) of its own. Apps without them get a type error, and they are typed in `ctx`:
+
+| `ctx`                                                                                       | Same as in                                                 |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `user.raw.get`, `user.raw.findUnique`, `user.updateAttributes`                              | `nyx.user`                                                 |
+| `session.validateToken`, `session.updateAttributes`, `session.invalidate`, `.invalidateAll` | `nyx.session`                                              |
+| `logger`                                                                                    | the `logger` option                                        |
+| `db`                                                                                        | [your tables](#plugins-with-their-own-tables)              |
+| `transaction`                                                                               | `nyx.transaction`, where `tx` has everything in this table |
+
+A plugin should follow these rules:
+
+- **Return `{ userId }` or `null`** when it proves who the user is, and leave creating the session to the app.
+- **Keep state outside of `init`,** in the function that creates the plugin. `init` runs again for each `nyx.transaction` that uses the plugin.
+- **Take the names of its tables as options,** so that apps can choose them.
+- **Never return or log secrets,** including raw users, which hold every stored attribute.
+- **Return expected outcomes, throw failures.** Let the errors of `ctx` through, and wrap your own:
+
+```ts
+import { NyxError, NyxPluginError } from "@nyx-auth/core";
+
+throw new NyxError({ code: "PLUGIN_ERROR", cause: new NyxPluginError({ plugin: "organization", code: "STORE_FAILED", cause: error }) });
+```
+
+### Plugins with their own tables
+
+Apps pass any table to their adapter, next to `sessions` and `users`, and tell the plugin its name:
+
+```ts
+const nyx = new Nyx({
+	adapter: sqliteAdapter({ db, tables: { sessions, users, accounts } }),
+	plugins: [linkedAccounts({ table: "accounts" })],
+	// ...
+});
+```
+
+The plugin declares its tables, under the names it gives them, and queries them with `ctx.db`:
+
+```ts
+import type { NyxPlugin, DatabaseTable } from "@nyx-auth/core";
+
+export type AccountsTable<Name extends string> = DatabaseTable<
+	Name, // in the adapter
+	{ userId: string }, // the columns it reads
+	{ provider: string; providerAccountId: string; userId: string } // the columns it writes
+>;
+
+export interface LinkedAccountsAPI {
+	link(userId: string, provider: string, providerAccountId: string): Promise<void>;
+	count(userId: string): Promise<number>;
+}
+
+export function linkedAccounts<const Name extends string>(options: {
+	table: Name;
+}): NyxPlugin<"linkedAccounts", LinkedAccountsAPI, { tables: { accounts: AccountsTable<Name> } }> {
+	return {
+		id: "linkedAccounts",
+		tables: { accounts: { name: options.table } },
+		init: ({ db }) => ({
+			async link(userId, provider, providerAccountId) {
+				await db.accounts.create({ data: { userId, provider, providerAccountId } });
+			},
+			count: (userId) => db.accounts.count({ where: { userId } }),
+		}),
+	};
+}
+```
+
+It is a type error if the table is missing, lacks one of these columns, or requires others when inserting.
+
+### Querying tables
+
+`ctx.db` follows the API of Prisma, and works the same with every adapter. nyx-auth uses it for its own sessions and users too.
+
+| Method                                     | Returns                                          |
+| ------------------------------------------ | ------------------------------------------------ |
+| `findUnique({ where })`                    | The row with that unique key, or `null`          |
+| `findFirst({ where, orderBy, skip })`      | The first match, or `null`                       |
+| `findMany({ where, orderBy, take, skip })` | Every match                                      |
+| `count({ where })`                         | `number`                                         |
+| `create({ data })`                         | The row                                          |
+| `createMany({ data: [...] })`              | `{ count }`, for any number of rows, all or none |
+| `update({ where, data })`                  | The updated row with that unique key, or `null`  |
+| `updateMany({ where, data })`              | `{ count }`                                      |
+| `delete({ where })`                        | The deleted row with that unique key, or `null`  |
+| `deleteMany({ where })`                    | `{ count }`                                      |
+
+Those that return rows also accept `select`, `omit` and `include`, and the types follow.
+
+```ts
+await db.codes.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+
+// Counts an attempt, unless there were too many. Safe with concurrent requests.
+const { count } = await db.codes.updateMany({ where: { id, attempts }, data: { attempts: attempts + 1 } });
+
+// Uses a code only once: a single call gets the row
+const code = await db.codes.delete({ where: { id } });
+```
+
+- **Conditions** accept a value, or `equals`, `not`, `in`, `notIn`, `lt`, `lte`, `gt` and `gte`, combined with `AND`, `OR` and `NOT`.
+- **Unique keys** can be composite, e.g. `where: { provider, providerAccountId }`. Columns that aren't one throw `FIELD_NOT_UNIQUE`.
+
+Coming from Prisma, these are the differences:
+
+|                                               | Prisma                               | nyx-auth                                                                                    |
+| --------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `where: {}` in `findMany`, `deleteMany`...    | Matches every row                    | Throws. Leave `where` out to read every row                                                 |
+| `where: { userId: undefined }`                | Ignores the condition                | Throws                                                                                      |
+| `OR: []`                                      | Matches nothing                      | Throws                                                                                      |
+| `updateMany` and `deleteMany` without `where` | Changes every row                    | Type error, and throws                                                                      |
+| `update` and `delete` without a match         | Throws `P2025`                       | Returns `null`                                                                              |
+| Unique key of several columns                 | `where: { a_b: { a, b } }`           | `where: { a, b }`                                                                           |
+| `findUnique` by a column that isn't unique    | Type error                           | Throws `FIELD_NOT_UNIQUE`                                                                   |
+| `select` along with `include` or `omit`       | Type error                           | Allowed, `select` only lists columns                                                        |
+| Options of `include`                          | Also `take`, `skip`, `distinct`      | `where`, `orderBy`, `select`, `omit`, `include`                                             |
+| Nested writes                                 | `create`, `connect`, `update`...     | `create` in `create`, for "many" relations                                                  |
+| Filters on relations                          | `some`, `every`, `none`, `is`        | None                                                                                        |
+| Text filters                                  | `contains`, `startsWith`, `mode`...  | None                                                                                        |
+| Atomic updates                                | `{ increment: 1 }`...                | None, see the example above                                                                 |
+| `createMany`                                  | Has `skipDuplicates`                 | All or none                                                                                 |
+| `$transaction`                                | Covers the tables, with a time limit | `ctx.transaction` also covers `ctx.user` and `ctx.session`, and runs again after a conflict |
+
+`upsert`, `createManyAndReturn`, `aggregate`, `groupBy`, `distinct`, `cursor`, `findUniqueOrThrow`, `findFirstOrThrow` and raw queries don't exist.
+
+> [!WARNING]
+> Conditions other than unique lookups accept operators, so make sure that a value coming from a request is a string: `{ token: { not: "" } }` would match any token.
+
+Failed queries throw an `ADAPTER_ERROR`, whose `cause` is an `AdapterError` with the reason: `UNIQUE_VIOLATION` for a duplicate, or `INVALID_QUERY` for wrong arguments.
+
+### Relations
+
+Declare the relations between the plugin's tables once, and use their type:
+
+```ts
+const organizationRelations = {
+	members: { type: "many", table: "members", column: "id", references: "organizationId" },
+} as const;
+const memberRelations = {
+	organization: { type: "one", table: "organizations", column: "organizationId", references: "id" },
+} as const;
+
+type Tables<Organizations extends string, Members extends string> = {
+	organizations: DatabaseTable<Organizations, Organization, Organization, typeof organizationRelations>;
+	members: DatabaseTable<Members, Member, Member, typeof memberRelations>;
+};
+
+// In the plugin
+tables: {
+	organizations: { name: options.organizationsTable, relations: organizationRelations },
+	members: { name: options.membersTable, relations: memberRelations },
+},
+```
+
+Then load them, or create rows along with their parent, in a transaction:
+
+```ts
+await db.organizations.create({ data: { id, name, members: { create: { userId, role: "owner" } } } });
+
+const organization = await db.organizations.findUnique({
+	where: { id },
+	include: { members: { select: { userId: true }, where: { role: "owner" } } },
+});
+organization?.members[0]?.userId;
+```
+
+`column` is always in the table that declares the relation. A "one" relation is read with a join, and a "many" relation with another query for all of the rows. The users table is not available, use `ctx.user.raw` instead.
+
+### Transactions in plugins
+
+`ctx.transaction` is `nyx.transaction` for plugins. `tx` has everything `ctx` has, so it covers users, sessions and your tables:
+
+```ts
+await ctx.transaction(async (tx) => {
+	await tx.db.codes.deleteMany({ where: { userId } });
+	await tx.user.updateAttributes(userId, { emailVerified: true });
+	await tx.session.invalidateAll(userId);
+});
+```
+
+When the app calls the plugin through `tx.auth`, it is part of the app's transaction. This is how an app creates a user and links an account at once, since plugins don't create users:
+
+```ts
+await nyx.transaction(async (tx) => {
+	const user = await tx.user.create({ email });
+	await tx.auth.linkedAccounts.link(user.id, "google", providerAccountId);
+});
+```
 
 ## Acknowledgements
 

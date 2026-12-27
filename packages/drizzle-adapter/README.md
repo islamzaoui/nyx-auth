@@ -10,6 +10,8 @@
 - [Installation](#installation)
 - [Define your tables](#define-your-tables)
 - [Create the adapter](#create-the-adapter)
+- [Tables for plugins](#tables-for-plugins)
+- [Transactions](#transactions)
 - [Table requirements](#table-requirements)
 - [Indexes](#indexes)
 - [Unique lookups](#unique-lookups)
@@ -221,6 +223,29 @@ Each database has its own entry point, so your app only includes the code for th
 
 See the [`@nyx-auth/core` README](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#readme) for how to use the instance, or the [Hono + Drizzle example](https://github.com/islamzaoui/nyx-auth/tree/main/examples/hono-drizzle) for a complete app.
 
+## Tables for plugins
+
+Some plugins store data in a table of their own. Pass it along with the others, under any name, and give that name to the plugin:
+
+```ts
+sqliteAdapter({ db, tables: { sessions, users, accounts } });
+```
+
+The plugin tells which columns it needs, and a table that doesn't match is a type error. You can add more, as long as they are nullable or have a default. Plugins can only query the tables they are given the name of, and never `sessions` and `users`.
+
+## Transactions
+
+[`nyx.transaction`](https://github.com/islamzaoui/nyx-auth/tree/main/packages/core#transactions) works with every driver, and starts over after a conflict or a deadlock. How it works depends on the driver:
+
+| Drivers                                                                                    | How changes are saved                                    |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| PostgreSQL, MySQL and asynchronous SQLite drivers, such as libSQL                          | In a transaction of the database                         |
+| Synchronous SQLite drivers: `bun:sqlite`, `better-sqlite3`, `node:sqlite`, Durable Objects | All at once when the callback resolves, in a transaction |
+| Without transactions: Cloudflare D1, `neon-http`, `xata-http`, and proxies                 | One by one, and undone one by one if the callback throws |
+
+- **With synchronous SQLite drivers,** nothing stays open while the callback waits, so your own queries on `db` are never part of a transaction by accident. Each query repeats the previous changes of the transaction, so keep it to a few dozen queries. `createMany` counts as one per 999 values.
+- **Without transactions,** other requests can see changes before they are undone, and some are kept if the process stops halfway or if undoing one fails, which is logged. Use a driver with transactions if that matters.
+
 ## Table requirements
 
 These columns are required, under these keys and all `NOT NULL`. Their names in the database are up to you. Tables that don't match are rejected at compile time.
@@ -236,7 +261,7 @@ These columns are required, under these keys and all `NOT NULL`. Their names in 
 
 - **Every other column is an attribute.** Nullable columns and those with a default are optional when inserting, and generated columns can't be written.
 - **Reference the user with `onDelete: "cascade"`.** `nyx.user.delete` deletes sessions itself, but users deleted any other way would leave theirs behind. Those can never validate, but stay until `nyx.session.invalidateExpiredSessions` removes them.
-- **Sessions and users must be different tables.** Passing the same one twice throws. They can share a name in different schemas.
+- **All tables must be different.** Passing the same one twice throws. They can share a name in different schemas.
 
 ## Indexes
 
@@ -268,17 +293,17 @@ Some drivers, such as `bun:sqlite`, leave foreign keys off, including cascades. 
 
 ### MySQL
 
-MySQL has no `RETURNING`, so inserted rows are read back in a transaction. This requires a driver that supports transactions, such as `mysql2` or PlanetScale. Proxy-style drivers without them can't insert.
+MySQL has no `RETURNING`, so inserted rows are read back, in a transaction if the driver has them.
 
 ## Types
 
 Types for the tables each factory accepts, exported from the same entry point, e.g. to constrain your own generic functions:
 
-| Database   | Sessions             | Users             |
-| ---------- | -------------------- | ----------------- |
-| SQLite     | `SQLiteSessionTable` | `SQLiteUserTable` |
-| PostgreSQL | `PgSessionTable`     | `PgUserTable`     |
-| MySQL      | `MySQLSessionTable`  | `MySQLUserTable`  |
+| Database   | Sessions             | Users             | Others              |
+| ---------- | -------------------- | ----------------- | ------------------- |
+| SQLite     | `SQLiteSessionTable` | `SQLiteUserTable` | `SQLitePluginTable` |
+| PostgreSQL | `PgSessionTable`     | `PgUserTable`     | `PgPluginTable`     |
+| MySQL      | `MySQLSessionTable`  | `MySQLUserTable`  | `MySQLPluginTable`  |
 
 ## License
 
